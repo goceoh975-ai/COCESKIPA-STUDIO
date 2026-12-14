@@ -1,28 +1,33 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.0.0",
+  "version": "3.0.0",
   "main": "electron.js",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
+    "dist": "vite build && electron-builder --win",
     "electron:dev": "vite build && electron .",
     "electron:build": "vite build && electron-builder --win",
-    "clean": "rm -rf dist server.js release",
+    "clean": "rm -rf dist server.js dist-electron release",
     "lint": "tsc --noEmit"
   },
   "build": {
     "appId": "com.coceski.gastudiov3",
-    "productName": "GA Studio v3 - COCESKI",
+    "productName": "COCESKI GA STUDIO",
     "directories": {
-      "output": "release"
+      "output": "dist-electron"
     },
     "win": {
       "target": [
-        "nsis",
-        "portable"
+        "nsis"
       ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
     },
     "files": [
       "dist/**/*",
