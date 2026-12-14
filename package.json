@@ -1,7 +1,9 @@
 {
-  "name": "react-example",
+  "name": "coceski-ga-studio",
   "private": true,
   "version": "3.0.0",
+  "description": "Professional Korg Pa SET Converter & Manager",
+  "author": "COCESKI",
   "main": "electron.js",
   "scripts": {
     "dev": "tsx server.ts",
@@ -48,9 +50,7 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",
-    "vite-plugin-pwa": "^2.0.0",
-    "electron": "^34.0.0",
-    "electron-builder": "^25.0.0"
+    "vite-plugin-pwa": "^2.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
@@ -61,6 +61,8 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "@types/express": "^4.17.21",
+    "electron": "^34.0.0",
+    "electron-builder": "^25.0.0"
   }
 }
