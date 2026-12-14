@@ -9,16 +9,16 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
-    "dist": "vite build && electron-builder --win -c.publish=null",
+    "dist": "vite build && electron-builder --win --publish never",
     "electron:dev": "vite build && electron .",
-    "electron:build": "vite build && electron-builder --win -c.publish=null",
+    "electron:build": "vite build && electron-builder --win --publish never",
     "clean": "rm -rf dist server.js dist-electron release",
     "lint": "tsc --noEmit"
   },
   "build": {
     "appId": "com.coceski.gastudiov3",
     "productName": "COCESKI GA STUDIO",
-    "publish": null,
+    "publish": [],
     "directories": {
       "output": "dist-electron"
     },
