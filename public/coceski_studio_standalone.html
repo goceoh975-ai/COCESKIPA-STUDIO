@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="mk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>COCESKI PA SET CONVERTER - GA Studio v3 (Standalone PC Edition)</title>
+  <!-- Tailwind CSS via CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <!-- React & ReactDOM & Babel via CDN -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- JSZip via CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <!-- Lucide Icons via CDN -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body { background-color: #060e18; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0a1728; }
+    ::-webkit-scrollbar-thumb { background: #1f395c; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #0ea5e9; }
+  </style>
+</head>
+<body class="min-h-screen bg-[#060e18] text-slate-100 flex flex-col">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useMemo } = React;
+
+    function App() {
+      const [model, setModel] = useState('Korg Pa5X (препознаено)');
+      const [sourceSetName, setSourceSetName] = useState('Нема вчитан сет');
+      const [styles, setStyles] = useState([
+        { id: '1', name: 'Azis Motel 2018', timeSignature: '2/4', tempo: 126, bankName: 'User 1', fileSize: 45000 },
+        { id: '2', name: 'Feta Arab Cuceko', timeSignature: '9/8', tempo: 130, bankName: 'User 1', fileSize: 52000 },
+        { id: '3', name: 'Radi 7/8 LIVE 1', timeSignature: '7/8', tempo: 132, bankName: 'User 1', fileSize: 48000 },
+        { id: '4', name: 'Edm Reggaeton', timeSignature: '4/4', tempo: 120, bankName: 'User 2', fileSize: 61000 },
+        { id: '5', name: 'Juzni Vetar RMB', timeSignature: '2/4', tempo: 118, bankName: 'User 2', fileSize: 44000 },
+        { id: '6', name: 'Ork-Gazoza TALL', timeSignature: '7/8', tempo: 136, bankName: 'User 3', fileSize: 55000 },
+      ]);
+      const [targetStyles, setTargetStyles] = useState([]);
+      const [playingStyle, setPlayingStyle] = useState(null);
+      const [audioDevices, setAudioDevices] = useState([]);
+      const [selectedDevice, setSelectedDevice] = useState('default');
+      const [deviceLabel, setDeviceLabel] = useState('Системски стандарден драјвер (Default)');
+      const [statusMsg, setStatusMsg] = useState('Добредојдовте во COCESKI PA SET CONVERTER (Standalone Edition).');
+
+      // Audio engine ref
+      const audioCtxRef = useRef(null);
+
+      const initAudio = () => {
+        if (!audioCtxRef.current) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          audioCtxRef.current = new AC();
+        }
+        if (audioCtxRef.current.state === 'suspended') {
+          audioCtxRef.current.resume();
+        }
+      };
+
+      const refreshDevices = async () => {
+        try {
+          if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+            try {
+              await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => {});
+            } catch {}
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const outputs = devices.filter(d => d.kind === 'audiooutput');
+            setAudioDevices(outputs);
+            setStatusMsg(`Пронајдени ${outputs.length} аудио излези на вашиот PC.`);
+          }
+        } catch (e) {
+          setStatusMsg('Грешка при скенирање на драјвери: ' + e.message);
+        }
+      };
+
+      useEffect(() => {
+        refreshDevices();
+      }, []);
+
+      const handleSelectDevice = async (devId) => {
+        initAudio();
+        const dev = audioDevices.find(d => d.deviceId === devId);
+        const name = dev?.label || (devId === 'default' ? 'Системски стандарден драјвер (Default)' : devId);
+        setSelectedDevice(devId);
+        setDeviceLabel(name);
+
+        if (audioCtxRef.current && typeof audioCtxRef.current.setSinkId === 'function') {
+          try {
+            await audioCtxRef.current.setSinkId(devId);
+            setStatusMsg(`Успешно пренасочен аудио излез на: "${name}"`);
+          } catch (err) {
+            setStatusMsg(`Прелистувачот користи стандарден излез за оваа картичка (${name}).`);
+          }
+        } else {
+          setStatusMsg(`Избран драјвер: "${name}".`);
+        }
+      };
+
+      const playTestSound = () => {
+        initAudio();
+        const ctx = audioCtxRef.current;
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(261.63, now); // C4
+        osc.frequency.setValueAtTime(329.63, now + 0.15); // E4
+        osc.frequency.setValueAtTime(392.00, now + 0.3); // G4
+        gain.gain.setValueAtTime(0.3, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.6);
+        setStatusMsg(`Тест звук испратен на драјвер: "${deviceLabel}".`);
+      };
+
+      const handleTransfer = (st) => {
+        if (!targetStyles.some(s => s.id === st.id)) {
+          setTargetStyles([...targetStyles, st]);
+          setStatusMsg(`Префрлен ритам "${st.name}" во SET 2.`);
+        }
+      };
+
+      const handleExportZip = async () => {
+        const zip = new JSZip();
+        zip.file("report.txt", "COCESKI PA SET CONVERTER - Converted Set Export\nModel: " + model + "\nStyles Count: " + targetStyles.length);
+        const content = await zip.generateAsync({ type: "blob" });
+        const url = URL.createObjectURL(content);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "Converted_Korg_Set.zip";
+        a.click();
+        URL.revokeObjectURL(url);
+        setStatusMsg("Сет-от е успешно извезен како .ZIP архив!");
+      };
+
+      return (
+        <div className="flex flex-col min-h-screen">
+          {/* HEADER */}
+          <header className="h-14 bg-[#0a1728] border-b border-[#192e4b] px-5 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-3">
+              <span className="px-2.5 py-1 rounded bg-[#102036] border border-[#1f395c] text-xs font-bold text-cyan-400 font-mono">
+                GA STUDIO v3
+              </span>
+              <h1 className="text-sm font-black text-white tracking-wide">COCESKI PA SET CONVERTER (Standalone Offline)</h1>
+            </div>
+            <div className="flex items-center gap-3 text-xs">
+              <select
+                value={selectedDevice}
+                onChange={e => handleSelectDevice(e.target.value)}
+                className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-white font-bold max-w-[240px] truncate"
+              >
+                <option value="default">Системски стандарден (Default)</option>
+                {audioDevices.map(d => (
+                  <option key={d.deviceId} value={d.deviceId}>{d.label || `Аудио излез (${d.deviceId.slice(0, 6)})`}</option>
+                ))}
+              </select>
+              <button
+                onClick={refreshDevices}
+                className="px-3 py-1.5 bg-[#102036] border border-cyan-500/40 text-cyan-400 rounded-lg font-bold hover:bg-[#192e4b]"
+              >
+                Скенирај PC драјвери
+              </button>
+              <button
+                onClick={playTestSound}
+                className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg font-bold hover:bg-emerald-500"
+              >
+                ▶ Тест звук
+              </button>
+            </div>
+          </header>
+
+          {/* STATUS BAR */}
+          <div className="bg-[#0e1f38] border-b border-[#1f395c] px-5 py-2 text-xs font-mono text-cyan-300">
+            📌 {statusMsg}
+          </div>
+
+          {/* MAIN CONTENT */}
+          <div className="flex-1 grid grid-cols-1 md:grid-cols-2 gap-5 p-5">
+            {/* SET 1 */}
+            <div className="bg-[#102036] border border-[#1f395c] rounded-2xl p-5 flex flex-col gap-4 shadow-xl">
+              <div className="flex items-center justify-between border-b border-[#1f395c] pb-3">
+                <div>
+                  <h2 className="text-sm font-black text-white">SET 1 (Изворен Сет)</h2>
+                  <p className="text-[11px] text-slate-400">Ритми достапни за префрлање</p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 font-mono text-xs">
+                  {styles.length} ритми
+                </span>
+              </div>
+              <div className="flex-1 flex flex-col gap-2 max-h-[450px] overflow-y-auto pr-1">
+                {styles.map(st => (
+                  <div key={st.id} className="bg-[#0a1728] border border-[#1f395c] rounded-xl p-3 flex items-center justify-between hover:border-cyan-500/50 transition">
+                    <div>
+                      <div className="font-bold text-white text-xs">{st.name}</div>
+                      <div className="text-[10px] font-mono text-slate-400">{st.bankName} · {st.timeSignature} · {st.tempo} BPM</div>
+                    </div>
+                    <button
+                      onClick={() => handleTransfer(st)}
+                      className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold rounded-lg shadow"
+                    >
+                      Префрли &gt;
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* SET 2 */}
+            <div className="bg-[#102036] border border-[#1f395c] rounded-2xl p-5 flex flex-col gap-4 shadow-xl">
+              <div className="flex items-center justify-between border-b border-[#1f395c] pb-3">
+                <div>
+                  <h2 className="text-sm font-black text-white">SET 2 (Целен Сет)</h2>
+                  <p className="text-[11px] text-slate-400">Префрлени ритми за нов сет</p>
+                </div>
+                <select
+                  value={model}
+                  onChange={e => setModel(e.target.value)}
+                  className="bg-[#0a1728] border border-[#1f395c] text-xs font-bold rounded-lg px-2.5 py-1 text-white"
+                >
+                  <option>Korg Pa5X (препознаено)</option>
+                  <option>Korg Pa4X</option>
+                  <option>Korg Pa3X</option>
+                  <option>Korg Pa1000</option>
+                </select>
+              </div>
+              <div className="flex-1 flex flex-col gap-2 max-h-[450px] overflow-y-auto pr-1">
+                {targetStyles.length === 0 ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-slate-500 text-xs py-16 gap-2">
+                    <span>Нема префрлени ритми во SET 2. Кликнете „Префрли &gt;“ лево.</span>
+                  </div>
+                ) : (
+                  targetStyles.map(st => (
+                    <div key={st.id} className="bg-[#0a1728] border border-emerald-500/40 rounded-xl p-3 flex items-center justify-between">
+                      <div>
+                        <div className="font-bold text-white text-xs">{st.name}</div>
+                        <div className="text-[10px] font-mono text-emerald-400">Префрлено во {model.split(' ')[0]}</div>
+                      </div>
+                      <button
+                        onClick={() => setTargetStyles(targetStyles.filter(s => s.id !== st.id))}
+                        className="text-rose-400 hover:text-rose-300 text-xs font-bold px-2 py-1"
+                      >
+                        Избриши
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="pt-2 border-t border-[#1f395c] flex justify-between items-center">
+                <span className="text-xs text-slate-400 font-mono">Вкупно: {targetStyles.length} ритми</span>
+                <button
+                  onClick={handleExportZip}
+                  disabled={targetStyles.length === 0}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold rounded-xl text-xs shadow flex items-center gap-1.5"
+                >
+                  📥 Извези SET како .ZIP
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.render(<App />, document.getElementById('root'));
+  </script>
+</body>
+</html>

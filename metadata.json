@@ -1,0 +1,6 @@
+{
+  "name": "COCESKI PA SET CONVERTER - GA Studio v3",
+  "description": "Exact clone of GA Studio v3 layout for Korg Pa set conversion, style browsing, and cross-model drag-and-drop transfer.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}

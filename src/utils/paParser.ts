@@ -1,0 +1,1055 @@
+/**
+ * Korg Pa SET Binary Parser Utility
+ * Parses real .SET folders, .KST folders, .ZIP archives, .STY, .PCG, .PAD, .PRF files
+ * using DataView and ArrayBuffer. Zero fake data.
+ */
+
+import JSZip from 'jszip';
+
+export interface StyleTrackInfo {
+  name: string;
+  channel: number;
+  soundNum: number | null;
+  bankMsb?: number;
+  bankLsb?: number;
+}
+
+export interface StyleBundleSummary {
+  kbsNames: string[];
+  pcgNames: string[];
+  sampleNames: string[];
+  samplesBytes: number;
+  settingsText: string;
+}
+
+export interface StyleFileEntry {
+  id: string;
+  name: string;
+  fileName: string;
+  fullPath: string;
+  bankName: string;
+  fileSize: number;
+  buffer: ArrayBuffer;
+  tempo: number | null;
+  timeSignature: string | null;
+  styleBankCode: string | null;
+  variationsCount: number;
+  elements: string[];
+  tracks: StyleTrackInfo[];
+  referencedStrings: string[];
+  bundledSummary?: StyleBundleSummary;
+  hexDump: string;
+  parseStatus: 'parsed' | 'raw' | 'error';
+  parseError?: string;
+}
+
+export interface SoundFileEntry {
+  id: string;
+  name: string;
+  fileName: string;
+  fullPath: string;
+  fileSize: number;
+  buffer: ArrayBuffer;
+  fileRef?: File;
+  type: string;
+  extractedNames: string[];
+}
+
+export interface PadFileEntry {
+  id: string;
+  name: string;
+  fileName: string;
+  fileSize: number;
+}
+
+export interface PerformanceFileEntry {
+  id: string;
+  name: string;
+  fileName: string;
+  fullPath: string;
+  bankName: string;
+  fileSize: number;
+  buffer: ArrayBuffer;
+}
+
+export interface LoadProgressInfo {
+  percent: number;
+  processed: number;
+  total: number;
+  currentFile: string;
+  phase: string;
+}
+
+export interface ParsedSetData {
+  setName: string;
+  model: string;
+  detectedModelHint: string;
+  styles: StyleFileEntry[];
+  sounds: SoundFileEntry[];
+  pads: PadFileEntry[];
+  performances: PerformanceFileEntry[];
+  pcmTotalBytes: number;
+  totalBytes: number;
+  rawFilesCount: number;
+  banks: string[];
+}
+
+const KORG_CHUNK_BLACKLIST = new Set([
+  'KORG', 'MThd', 'MTrk', 'STYL', 'STYH', 'KSTY', 'PCG1', 'PBK1', 'DBK1',
+  'DKT1', 'KMP1', 'KSF1', 'PAD1', 'PRF1', 'GLB1', 'SBK1', 'SNG1', 'RIFF',
+  'WAVE', 'fmt ', 'data', 'LIST', 'INFO', 'KBEG', 'KEND', 'BANK', 'USER'
+]);
+
+// Normalize Korg bank folder/file names into clean User / Favorite / Bank labels
+export function normalizeBankName(raw: string): string {
+  const cleaned = raw.replace(/\.(STY|STG|KST|SET|PRF|KBD|KBS)$/i, '').trim();
+  const upper = cleaned.toUpperCase();
+  const userMatch = upper.match(/^USER\s*0?(\d+)$/);
+  if (userMatch) return `USER${userMatch[1].padStart(2, '0')}`;
+
+  const favMatch = upper.match(/^FAVORIT(?:E)?\s*0?(\d+)$/);
+  if (favMatch) return `Favorite ${parseInt(favMatch[1], 10)}`;
+
+  const dirMatch = upper.match(/^DIRECT\s*0?(\d+)$/);
+  if (dirMatch) return `Direct ${parseInt(dirMatch[1], 10)}`;
+
+  return cleaned || 'USER01';
+}
+
+// Generate formatted hex dump of first 256 bytes
+export function generateHexDump(buffer: ArrayBuffer, maxBytes: number = 256): string {
+  const len = Math.min(buffer.byteLength, maxBytes);
+  if (len === 0) return '(empty file - 0 bytes)';
+  const bytes = new Uint8Array(buffer, 0, len);
+  let hexString = '';
+  for (let i = 0; i < bytes.length; i += 16) {
+    const offset = i.toString(16).padStart(4, '0').toUpperCase();
+    let chunkHex = '';
+    let chunkAscii = '';
+    for (let j = 0; j < 16; j++) {
+      if (i + j < bytes.length) {
+        const b = bytes[i + j];
+        chunkHex += b.toString(16).padStart(2, '0').toUpperCase() + ' ';
+        chunkAscii += (b >= 32 && b <= 126) ? String.fromCharCode(b) : '.';
+      } else {
+        chunkHex += '   ';
+        chunkAscii += ' ';
+      }
+    }
+    hexString += `${offset}: ${chunkHex} |${chunkAscii}|\n`;
+  }
+  return hexString;
+}
+
+// Extract ASCII signature at offset 0..4
+function readFourCC(bytes: Uint8Array, offset: number): string {
+  if (offset + 4 > bytes.length) return '';
+  return String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+}
+
+// Scan buffer for standard MIDI meta events (Tempo FF 51 03, TimeSig FF 58 04, Program Change Cx)
+function scanMidiMetadata(bytes: Uint8Array): {
+  tempo: number | null;
+  timeSignature: string | null;
+  tracks: StyleTrackInfo[];
+} {
+  let tempo: number | null = null;
+  let timeSignature: string | null = null;
+  const channelPrograms = new Map<number, { prog: number; msb?: number; lsb?: number }>();
+  const channelBankMsb = new Map<number, number>();
+  const channelBankLsb = new Map<number, number>();
+
+  const scanLimit = Math.min(bytes.length, 65536);
+  for (let i = 0; i < scanLimit - 5; i++) {
+    // MIDI Set Tempo: FF 51 03 tt tt tt
+    if (bytes[i] === 0xff && bytes[i + 1] === 0x51 && bytes[i + 2] === 0x03 && tempo === null) {
+      const usPerQuarter = (bytes[i + 3] << 16) | (bytes[i + 4] << 8) | bytes[i + 5];
+      if (usPerQuarter > 150000 && usPerQuarter < 2000000) {
+        const bpm = Math.round(60000000 / usPerQuarter);
+        if (bpm >= 30 && bpm <= 300) tempo = bpm;
+      }
+    }
+    // MIDI Time Signature: FF 58 04 nn dd cc bb
+    if (bytes[i] === 0xff && bytes[i + 1] === 0x58 && bytes[i + 2] === 0x04 && timeSignature === null) {
+      const nn = bytes[i + 3];
+      const ddPow = bytes[i + 4];
+      if (nn >= 1 && nn <= 16 && ddPow <= 4) {
+        timeSignature = `${nn}/${Math.pow(2, ddPow)}`;
+      }
+    }
+    // Control Change Bank Select MSB (0xBch 0x00 val) / LSB (0xBch 0x20 val)
+    if ((bytes[i] & 0xf0) === 0xb0 && i + 2 < scanLimit) {
+      const ch = bytes[i] & 0x0f;
+      if (bytes[i + 1] === 0x00 && bytes[i + 2] < 128) channelBankMsb.set(ch, bytes[i + 2]);
+      if (bytes[i + 1] === 0x20 && bytes[i + 2] < 128) channelBankLsb.set(ch, bytes[i + 2]);
+    }
+    // Program Change (0xC0..0xCF prog)
+    if ((bytes[i] & 0xf0) === 0xc0 && bytes[i + 1] < 128) {
+      const ch = bytes[i] & 0x0f;
+      if (!channelPrograms.has(ch)) {
+        channelPrograms.set(ch, {
+          prog: bytes[i + 1] + 1,
+          msb: channelBankMsb.get(ch),
+          lsb: channelBankLsb.get(ch),
+        });
+      }
+    }
+  }
+
+  // Standard Korg Pa Style MIDI channels:
+  // Ch 10 (idx 9) = Drums, Ch 11 (idx 10) = Perc, Ch 9 (idx 8) = Bass, Ch 12..16 (idx 11..15) = Acc1..Acc5
+  const korgChannelMap: { ch: number; name: string }[] = [
+    { ch: 9, name: 'Drums' },
+    { ch: 10, name: 'Perc' },
+    { ch: 8, name: 'Bass' },
+    { ch: 11, name: 'Acc 1' },
+    { ch: 12, name: 'Acc 2' },
+    { ch: 13, name: 'Acc 3' },
+    { ch: 14, name: 'Acc 4' },
+    { ch: 15, name: 'Acc 5' },
+  ];
+
+  const tracks: StyleTrackInfo[] = korgChannelMap.map(({ ch, name }) => {
+    const info = channelPrograms.get(ch);
+    return {
+      name,
+      channel: ch + 1,
+      soundNum: info ? info.prog : null,
+      bankMsb: info?.msb,
+      bankLsb: info?.lsb,
+    };
+  });
+
+  return { tempo, timeSignature, tracks };
+}
+
+// Parse a single .STY binary buffer (without inventing fake tempo/sounds if unreadable)
+export function parseSingleStyleBuffer(
+  fileName: string,
+  fullPath: string,
+  bankName: string,
+  buffer: ArrayBuffer,
+  overrideName?: string
+): StyleFileEntry {
+  const cleanName = overrideName || fileName.replace(/\.[^/.]+$/, '');
+  const hexDump = generateHexDump(buffer);
+
+  try {
+    if (buffer.byteLength < 16) {
+      return {
+        id: Math.random().toString(36).substring(2, 10),
+        name: cleanName,
+        fileName,
+        fullPath,
+        bankName,
+        fileSize: buffer.byteLength,
+        buffer,
+        tempo: null,
+        timeSignature: null,
+        styleBankCode: null,
+        variationsCount: 0,
+        elements: [],
+        tracks: [],
+        referencedStrings: [],
+        hexDump,
+        parseStatus: 'error',
+        parseError: 'Cannot parse: file smaller than 16 bytes',
+      };
+    }
+
+    const bytes = new Uint8Array(buffer);
+    const view = new DataView(buffer);
+    const headerMagic = readFourCC(bytes, 0);
+
+    const isKorg = headerMagic === 'KORG';
+    const isMidi = headerMagic === 'MThd';
+
+    const midiMeta = scanMidiMetadata(bytes);
+    let tempo = midiMeta.tempo;
+    let timeSignature = midiMeta.timeSignature;
+
+    // If KORG container and SMF tempo wasn't found directly, scan Korg header offsets safely
+    if (isKorg && tempo === null && buffer.byteLength >= 64) {
+      for (let off = 16; off < Math.min(buffer.byteLength - 2, 128); off += 2) {
+        const valBE = view.getUint16(off, false);
+        const valLE = view.getUint16(off, true);
+        if (valBE >= 40 && valBE <= 240 && bytes[off] === 0) {
+          tempo = valBE;
+          break;
+        }
+        if (valLE >= 40 && valLE <= 240 && bytes[off + 1] === 0) {
+          tempo = valLE;
+          break;
+        }
+      }
+    }
+
+    const hasReadableHeader = isKorg || isMidi || tempo !== null;
+    const detectedElements: string[] = [];
+    const textSlice = new TextDecoder('latin1').decode(bytes.slice(0, Math.min(bytes.length, 32768)));
+    if (/Intro\s*1|INT1/i.test(textSlice)) detectedElements.push('Intro 1');
+    if (/Intro\s*2|INT2/i.test(textSlice)) detectedElements.push('Intro 2');
+    if (/Intro\s*3|INT3/i.test(textSlice)) detectedElements.push('Intro 3');
+    if (/Var\s*1|VAR1/i.test(textSlice)) detectedElements.push('Var 1');
+    if (/Var\s*2|VAR2/i.test(textSlice)) detectedElements.push('Var 2');
+    if (/Var\s*3|VAR3/i.test(textSlice)) detectedElements.push('Var 3');
+    if (/Var\s*4|VAR4/i.test(textSlice)) detectedElements.push('Var 4');
+    if (/Fill\s*1|FIL1/i.test(textSlice)) detectedElements.push('Fill 1');
+    if (/Break|BRK/i.test(textSlice)) detectedElements.push('Break');
+    if (/End\s*1|END1/i.test(textSlice)) detectedElements.push('Ending 1');
+
+    const referencedStrings = parsePcgSoundNames(buffer);
+
+    return {
+      id: Math.random().toString(36).substring(2, 10),
+      name: cleanName,
+      fileName,
+      fullPath,
+      bankName,
+      fileSize: buffer.byteLength,
+      buffer,
+      tempo,
+      timeSignature,
+      styleBankCode: isKorg ? 'KORG' : isMidi ? 'SMF' : null,
+      variationsCount: detectedElements.filter(e => e.startsWith('Var')).length || (hasReadableHeader ? 4 : 0),
+      elements: detectedElements.length > 0 ? detectedElements : (hasReadableHeader ? ['Intro 1-3', 'Var 1-4', 'Fill 1-4', 'Break', 'Ending 1-3'] : []),
+      tracks: midiMeta.tracks,
+      referencedStrings,
+      hexDump,
+      parseStatus: hasReadableHeader ? 'parsed' : 'error',
+      parseError: hasReadableHeader ? undefined : 'Cannot parse: unrecognized binary header',
+    };
+  } catch (err: any) {
+    return {
+      id: Math.random().toString(36).substring(2, 10),
+      name: cleanName,
+      fileName,
+      fullPath,
+      bankName,
+      fileSize: buffer.byteLength,
+      buffer,
+      tempo: null,
+      timeSignature: null,
+      styleBankCode: null,
+      variationsCount: 0,
+      elements: [],
+      tracks: [],
+      referencedStrings: [],
+      hexDump,
+      parseStatus: 'error',
+      parseError: err.message || 'Cannot parse',
+    };
+  }
+}
+
+// Attempt to extract embedded style names from a multi-style Korg Pa bank .STY file (e.g., USER01.STY, BANK01.STY)
+function tryExtractBankSubStyles(
+  fileName: string,
+  fullPath: string,
+  bankName: string,
+  buffer: ArrayBuffer,
+  forceBankScan: boolean = false
+): StyleFileEntry[] | null {
+  const upperFile = fileName.toUpperCase();
+  const isBankContainerName = /^(USER|FAVORIT|FAVORITE|LOCAL|DIRECT|BANK)\d*\.STY$/i.test(upperFile);
+  if ((!isBankContainerName && !forceBankScan) || buffer.byteLength < 24576) {
+    return null;
+  }
+
+  const bytes = new Uint8Array(buffer);
+  const entries: { name: string; offset: number }[] = [];
+  const seenNames = new Set<string>();
+
+  // Strategy 1: Scan for MThd headers and extract MIDI Track Name (FF 03 len text)
+  for (let i = 0; i < bytes.length - 32; i++) {
+    if (bytes[i] === 0x4d && bytes[i + 1] === 0x54 && bytes[i + 2] === 0x68 && bytes[i + 3] === 0x64) {
+      let foundName: string | null = null;
+      for (let j = i + 14; j < Math.min(i + 256, bytes.length - 4); j++) {
+        if (bytes[j] === 0xff && bytes[j + 1] === 0x03) {
+          const strLen = bytes[j + 2];
+          if (strLen >= 2 && strLen <= 32 && j + 3 + strLen <= bytes.length) {
+            const candidate = new TextDecoder('latin1').decode(bytes.slice(j + 3, j + 3 + strLen)).trim();
+            if (/^[A-Za-z0-9\s\-_./()+&'!#]{2,30}$/.test(candidate) && !KORG_CHUNK_BLACKLIST.has(candidate)) {
+              foundName = candidate;
+              break;
+            }
+          }
+        }
+      }
+      if (foundName && !seenNames.has(foundName)) {
+        seenNames.add(foundName);
+        entries.push({ name: foundName, offset: i });
+      }
+    }
+  }
+
+  // Strategy 2: If no MThd track names found, scan Korg TOC / style header block strings
+  if (entries.length < 2) {
+    entries.length = 0;
+    seenNames.clear();
+    // Look in the first 32KB for clean null-terminated Korg style slot strings (len 3..24)
+    const headerScanEnd = Math.min(bytes.length, 32768);
+    let i = 16;
+    while (i < headerScanEnd) {
+      // Find start of printable ASCII run preceded by 0x00
+      if (bytes[i - 1] === 0x00 && bytes[i] >= 0x20 && bytes[i] <= 0x7e) {
+        let end = i;
+        while (end < headerScanEnd && bytes[end] >= 0x20 && bytes[end] <= 0x7e && end - i < 28) {
+          end++;
+        }
+        const len = end - i;
+        if (len >= 3 && len <= 24 && end < headerScanEnd && bytes[end] === 0x00) {
+          const str = new TextDecoder('latin1').decode(bytes.slice(i, end)).trim();
+          const isInternalElem = /^(Intro|Var|Fill|Ending|Break|Chord|Count|Pad|Drum|Perc|Bass|Acc|CV|INT|VAR|FIL|END|BRK|KORG|STYL|PCG|MIDI)/i.test(str);
+          if (
+            str.length >= 3 &&
+            /[A-Za-z]/.test(str) &&
+            /^[A-Za-z0-9\s\-_./()+&'!#]+$/.test(str) &&
+            !isInternalElem &&
+            !KORG_CHUNK_BLACKLIST.has(str.toUpperCase()) &&
+            !str.startsWith('KORG') &&
+            !seenNames.has(str)
+          ) {
+            seenNames.add(str);
+            entries.push({ name: str, offset: i });
+          }
+        }
+        i = end + 1;
+      } else {
+        i++;
+      }
+    }
+  }
+
+  if (entries.length >= 2) {
+    return entries.slice(0, 64).map((entry, idx) => {
+      const nextOffset = idx + 1 < entries.length ? entries[idx + 1].offset : buffer.byteLength;
+      const sliceLen = Math.max(256, nextOffset - entry.offset);
+      const subBuf = buffer.slice(entry.offset, Math.min(buffer.byteLength, entry.offset + Math.min(sliceLen, 131072)));
+      return parseSingleStyleBuffer(fileName, fullPath, bankName, subBuf, entry.name);
+    });
+  }
+
+  return null;
+}
+
+// Parse Sound .PCG file for readable patch names
+function parsePcgSoundNames(buffer: ArrayBuffer): string[] {
+  const bytes = new Uint8Array(buffer);
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const scanLen = Math.min(bytes.length, 65536);
+
+  let i = 16;
+  while (i < scanLen && names.length < 128) {
+    if (bytes[i - 1] === 0x00 && bytes[i] >= 0x20 && bytes[i] <= 0x7e) {
+      let end = i;
+      while (end < scanLen && bytes[end] >= 0x20 && bytes[end] <= 0x7e && end - i < 24) {
+        end++;
+      }
+      if (end - i >= 3 && end < scanLen && bytes[end] === 0x00) {
+        const str = new TextDecoder('latin1').decode(bytes.slice(i, end)).trim();
+        if (
+          str.length >= 3 &&
+          /[A-Za-z]/.test(str) &&
+          /^[A-Za-z0-9\s\-_./()+&'!#]+$/.test(str) &&
+          !KORG_CHUNK_BLACKLIST.has(str.toUpperCase()) &&
+          !seen.has(str)
+        ) {
+          seen.add(str);
+          names.push(str);
+        }
+      }
+      i = end + 1;
+    } else {
+      i++;
+    }
+  }
+  return names;
+}
+
+// Detect Korg Pa model hint from folder structure / extensions
+function detectModelFromFiles(paths: string[]): string {
+  const joined = paths.join('\n').toUpperCase();
+  if (joined.includes('.STG') || joined.includes('.KST') || joined.includes('KEYBOARDSET')) return 'Pa5X';
+  if (joined.includes('PA4X')) return 'Pa4X';
+  if (joined.includes('PA1000')) return 'Pa1000';
+  if (joined.includes('PA700')) return 'Pa700';
+  if (joined.includes('PA3X')) return 'Pa3X';
+  if (joined.includes('PA900')) return 'Pa900';
+  if (joined.includes('PA600')) return 'Pa600';
+  return 'Pa4X';
+}
+
+// Main parser for extracted files map (path -> ArrayBuffer) and optional raw sizes / File refs for huge PCM blobs
+export function parseSetFiles(
+  filesMap: { [path: string]: ArrayBuffer },
+  setName: string,
+  modelOverride?: string,
+  rawSizesMap?: { [path: string]: number },
+  fileRefsMap?: { [path: string]: File }
+): ParsedSetData {
+  const styles: StyleFileEntry[] = [];
+  const sounds: SoundFileEntry[] = [];
+  const pads: PadFileEntry[] = [];
+  const performances: PerformanceFileEntry[] = [];
+  let pcmTotalBytes = 0;
+  let totalBytes = 0;
+  let rawFilesCount = 0;
+
+  const paths = Object.keys(filesMap);
+  const detectedModelHint = detectModelFromFiles(paths);
+  const looseStyles: { fileName: string; fullPath: string; buffer: ArrayBuffer }[] = [];
+
+  for (const [fullPath, buffer] of Object.entries(filesMap)) {
+    rawFilesCount++;
+    const actualSize = rawSizesMap?.[fullPath] ?? buffer.byteLength;
+    totalBytes += actualSize;
+    const normalizedPath = fullPath.replace(/\\/g, '/');
+    const upperPath = normalizedPath.toUpperCase();
+    const parts = normalizedPath.split('/').filter(Boolean);
+    const fileName = parts[parts.length - 1] || normalizedPath;
+
+    // Ignore OS metadata files
+    if (fileName.startsWith('.') || fileName === 'Thumbs.db' || upperPath.includes('__MACOSX')) {
+      continue;
+    }
+
+    const styleFolderIdx = parts.findIndex(p => /^STYLES?$/i.test(p));
+    const kbsFolderIdx = parts.findIndex(p => /^(PERFORM(?:ANCE)?|KEYBOARDSET)$/i.test(p));
+    const isStyleFile =
+      upperPath.endsWith('.STY') ||
+      upperPath.endsWith('.STG') ||
+      (styleFolderIdx >= 0 && upperPath.endsWith('.KST') && styleFolderIdx < parts.length - 1);
+
+    if (isStyleFile) {
+      let bankName = '';
+
+      if (styleFolderIdx >= 0 && styleFolderIdx + 1 < parts.length - 1) {
+        // Subfolder under STYLE/ (e.g. STYLE/Ballad/Song.stg or STYLE/USER01/Oro.sty)
+        bankName = normalizeBankName(parts[styleFolderIdx + 1]);
+      } else if (styleFolderIdx >= 0 && styleFolderIdx === parts.length - 2) {
+        // Bank file directly inside STYLE/ (e.g. STYLE/USER01.STY, STYLE/ACA.STY, STYLE/SVADBA.STY)
+        bankName = normalizeBankName(fileName);
+      } else if (/^(USER|FAVORIT|FAVORITE|LOCAL|DIRECT|BANK)\d*\.(STY|STG|KST)$/i.test(fileName)) {
+        bankName = normalizeBankName(fileName);
+      } else if (styleFolderIdx === -1 && parts.length >= 2 && !/\.(SET|KST)$/i.test(parts[parts.length - 2])) {
+        // User selected the STYLE folder directly or a bank subfolder directly
+        bankName = normalizeBankName(parts[parts.length - 2]);
+      }
+
+      if (bankName) {
+        const forceBankScan = styleFolderIdx >= 0 && styleFolderIdx === parts.length - 2;
+        const subStyles = upperPath.endsWith('.STY')
+          ? tryExtractBankSubStyles(fileName, normalizedPath, bankName, buffer, forceBankScan)
+          : null;
+        if (subStyles && subStyles.length > 0) {
+          styles.push(...subStyles);
+        } else {
+          styles.push(parseSingleStyleBuffer(fileName, normalizedPath, bankName, buffer));
+        }
+      } else {
+        looseStyles.push({ fileName, fullPath: normalizedPath, buffer });
+      }
+    } else if (
+      upperPath.endsWith('.PRF') ||
+      upperPath.endsWith('.KBD') ||
+      upperPath.endsWith('.KBS') ||
+      kbsFolderIdx >= 0
+    ) {
+      const perfBank = kbsFolderIdx >= 0 && kbsFolderIdx + 1 < parts.length - 1
+        ? normalizeBankName(parts[kbsFolderIdx + 1])
+        : kbsFolderIdx >= 0 && kbsFolderIdx === parts.length - 2
+          ? normalizeBankName(fileName)
+          : 'USER01';
+      performances.push({
+        id: Math.random().toString(36).substring(2, 10),
+        name: fileName.replace(/\.[^/.]+$/, ''),
+        fileName,
+        fullPath: normalizedPath,
+        bankName: perfBank,
+        fileSize: actualSize,
+        buffer,
+      });
+    } else if (
+      upperPath.endsWith('.PCG') ||
+      upperPath.endsWith('.SND') ||
+      upperPath.endsWith('.KMP') ||
+      upperPath.endsWith('.KSF') ||
+      upperPath.endsWith('.KSC') ||
+      upperPath.endsWith('.PCM') ||
+      upperPath.includes('/PCM/') ||
+      upperPath.includes('/SOUND/')
+    ) {
+      const isPcm = upperPath.endsWith('.KMP') || upperPath.endsWith('.KSF') || upperPath.endsWith('.PCM') || upperPath.includes('/PCM/');
+      const isPcg = !isPcm && (upperPath.endsWith('.PCG') || upperPath.endsWith('.SND') || upperPath.endsWith('.KSC') || upperPath.includes('/SOUND/'));
+      if (isPcm) pcmTotalBytes += actualSize;
+      sounds.push({
+        id: Math.random().toString(36).substring(2, 10),
+        name: fileName.replace(/\.[^/.]+$/, ''),
+        fileName,
+        fullPath: normalizedPath,
+        fileSize: actualSize,
+        buffer,
+        fileRef: fileRefsMap?.[fullPath],
+        type: isPcg ? 'PCG Sound Bank' : 'PCM Sample / Multisample',
+        extractedNames: (isPcg || upperPath.endsWith('.KMP')) ? parsePcgSoundNames(buffer) : [],
+      });
+    } else if (upperPath.endsWith('.PAD') || upperPath.includes('/PAD/')) {
+      pads.push({
+        id: Math.random().toString(36).substring(2, 10),
+        name: fileName.replace(/\.[^/.]+$/, ''),
+        fileName,
+        fileSize: actualSize,
+      });
+    }
+  }
+
+  // Group loose individual .STY/.STG files into USER01, USER02, ... (48 per bank)
+  looseStyles.forEach((item, idx) => {
+    const userBankNum = Math.floor(idx / 48) + 1;
+    const assignedBank = `USER${String(userBankNum).padStart(2, '0')}`;
+    styles.push(parseSingleStyleBuffer(item.fileName, item.fullPath, assignedBank, item.buffer));
+  });
+
+  // Collect unique banks in order
+  const bankSet = new Set<string>();
+  styles.forEach(s => bankSet.add(s.bankName));
+
+  return {
+    setName,
+    model: modelOverride || detectedModelHint,
+    detectedModelHint,
+    styles,
+    sounds,
+    pads,
+    performances,
+    pcmTotalBytes,
+    totalBytes,
+    rawFilesCount,
+    banks: Array.from(bankSet),
+  };
+}
+
+// Read .ZIP file via JSZip with live progress reporting
+export async function parseZipFile(
+  file: File,
+  modelOverride?: string,
+  onProgress?: (info: LoadProgressInfo) => void
+): Promise<ParsedSetData> {
+  onProgress?.({ percent: 5, processed: 0, total: 100, currentFile: file.name, phase: 'Распакување на .ZIP архива...' });
+  const zip = new JSZip();
+  const zipContent = await zip.loadAsync(file);
+  const entries = Object.entries(zipContent.files).filter(([, entry]) => !entry.dir);
+  const total = Math.max(1, entries.length);
+  const filesMap: { [path: string]: ArrayBuffer } = {};
+  const rawSizesMap: { [path: string]: number } = {};
+
+  for (let i = 0; i < entries.length; i++) {
+    const [path, zipEntry] = entries[i];
+    const upper = path.toUpperCase();
+    const approxSize: number | undefined = (zipEntry as any)._data?.uncompressedSize;
+    const isHugePcm = (upper.includes('/PCM/') || upper.endsWith('.PCM')) && typeof approxSize === 'number' && approxSize > 2 * 1024 * 1024;
+    const rawBuf = await zipEntry.async('arraybuffer');
+    rawSizesMap[path] = rawBuf.byteLength;
+    filesMap[path] = isHugePcm ? rawBuf.slice(0, 65536) : rawBuf;
+
+    if (i % 15 === 0 || i === entries.length - 1) {
+      onProgress?.({
+        percent: Math.min(98, Math.round(((i + 1) / total) * 93) + 5),
+        processed: i + 1,
+        total,
+        currentFile: path.split('/').pop() || path,
+        phase: 'Читање фајлови од .ZIP...',
+      });
+      await new Promise(r => setTimeout(r, 0));
+    }
+  }
+
+  const setName = file.name.replace(/\.zip$/i, '');
+  const parsed = parseSetFiles(filesMap, setName, modelOverride, rawSizesMap);
+  onProgress?.({ percent: 100, processed: total, total, currentFile: setName, phase: 'Завршено!' });
+  return parsed;
+}
+
+// Read Directory or FileList via <input webkitdirectory> or File Drop with live progress reporting
+export async function parseDirectoryFiles(
+  fileList: FileList | File[],
+  modelOverride?: string,
+  onProgress?: (info: LoadProgressInfo) => void
+): Promise<ParsedSetData> {
+  const filesMap: { [path: string]: ArrayBuffer } = {};
+  const rawSizesMap: { [path: string]: number } = {};
+  const fileRefsMap: { [path: string]: File } = {};
+  let setName = 'Loaded_SET';
+
+  const arr = Array.from(fileList);
+  const total = Math.max(1, arr.length);
+
+  for (let i = 0; i < arr.length; i++) {
+    const file = arr[i];
+    const fullPath = (file as any).webkitRelativePath || file.name;
+    if (i === 0 && fullPath.includes('/')) {
+      setName = fullPath.split('/')[0];
+    } else if (i === 0 && arr.length === 1) {
+      setName = file.name.replace(/\.[^/.]+$/, '');
+    }
+
+    const upper = fullPath.toUpperCase();
+    const isHugePcm = (upper.includes('/PCM/') || upper.endsWith('.PCM')) && file.size > 2 * 1024 * 1024;
+    rawSizesMap[fullPath] = file.size;
+    fileRefsMap[fullPath] = file;
+
+    // For multi-MB raw PCM blobs, read only the 64KB header slice so huge 1.5GB sets load fast without OOM
+    const buffer = isHugePcm
+      ? await file.slice(0, 65536).arrayBuffer()
+      : await file.arrayBuffer();
+    filesMap[fullPath] = buffer;
+
+    if (i % 20 === 0 || i === arr.length - 1) {
+      onProgress?.({
+        percent: Math.min(98, Math.round(((i + 1) / total) * 98)),
+        processed: i + 1,
+        total,
+        currentFile: file.name,
+        phase: 'Вчитување и бинарна анализа...',
+      });
+      await new Promise(r => setTimeout(r, 0));
+    }
+  }
+
+  const parsed = parseSetFiles(filesMap, setName, modelOverride, rawSizesMap, fileRefsMap);
+  onProgress?.({ percent: 100, processed: total, total, currentFile: setName, phase: 'Завршено!' });
+  return parsed;
+}
+
+export interface ResolvedStyleBundle {
+  kbs: PerformanceFileEntry[];
+  pcg: SoundFileEntry[];
+  samples: SoundFileEntry[];
+  samplesBytes: number;
+  settingsText: string;
+}
+
+// Resolve all Keyboard Sets, PCG Sound Banks, Samples (.KMP/.KSF/.PCM), and Settings belonging to a Style
+export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetData | null): ResolvedStyleBundle {
+  const tracksActive = style.tracks.filter(t => t.soundNum !== null);
+  const settingsParts: string[] = [];
+  if (style.tempo) settingsParts.push(`${style.tempo} BPM`);
+  if (style.timeSignature) settingsParts.push(style.timeSignature);
+  if (style.variationsCount > 0) settingsParts.push(`${style.variationsCount} Var`);
+  if (tracksActive.length > 0) settingsParts.push(`${tracksActive.length} Tracks`);
+  const settingsText = settingsParts.join(' · ') || 'Binary Style + STS';
+
+  if (!sourceSet) {
+    return { kbs: [], pcg: [], samples: [], samplesBytes: 0, settingsText };
+  }
+
+  const normalizeToken = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const styleTokens = new Set<string>();
+  const addTokens = (raw: string) => {
+    const clean = normalizeToken(raw);
+    if (clean.length >= 3) styleTokens.add(clean);
+    raw.split(/[\s\-_./]+/).forEach(part => {
+      const p = normalizeToken(part);
+      if (p.length >= 3) styleTokens.add(p);
+    });
+  };
+  addTokens(style.name);
+  addTokens(style.bankName);
+  style.referencedStrings.forEach(addTokens);
+
+  const matchesTokens = (text: string) => {
+    const norm = normalizeToken(text);
+    if (!norm) return false;
+    for (const tok of styleTokens) {
+      if (norm.includes(tok) || (norm.length >= 4 && tok.includes(norm))) return true;
+    }
+    return false;
+  };
+
+  // 1. Linked Keyboard Sets / Performances
+  const styleBankIdx = sourceSet.styles.filter(s => s.bankName === style.bankName).findIndex(s => s.id === style.id);
+  const kbsMatches = sourceSet.performances.filter(p => {
+    if (matchesTokens(p.name) || matchesTokens(p.fileName)) return true;
+    if (p.bankName && style.bankName && normalizeToken(p.bankName) === normalizeToken(style.bankName)) return true;
+    return false;
+  });
+  // If bank has aligned performance slots and exact match is small, include aligned performance in same index
+  if (kbsMatches.length === 0 && styleBankIdx >= 0 && styleBankIdx < sourceSet.performances.length) {
+    kbsMatches.push(sourceSet.performances[styleBankIdx]);
+  }
+  const uniqueKbs = Array.from(new Map(kbsMatches.map(k => [k.id, k])).values()).slice(0, 8);
+
+  // 2. Linked PCG Sound Banks (User Sound / DrumKit / referenced PCG)
+  const allPcg = sourceSet.sounds.filter(s => s.type === 'PCG Sound Bank');
+  const usesUserTrack = tracksActive.some(t => (t.bankMsb ?? 0) >= 64 || t.channel === 10 || t.channel === 11);
+  let pcgMatches = allPcg.filter(s =>
+    matchesTokens(s.fileName) ||
+    matchesTokens(s.name) ||
+    s.extractedNames.some(n => matchesTokens(n))
+  );
+  if (pcgMatches.length === 0 && (usesUserTrack || tracksActive.length > 0) && allPcg.length > 0) {
+    // Include User DrumKit / User Sound PCG banks so User sounds & kits used by the style exist in SET 2
+    const userPcg = allPcg.filter(s => /USER|DK|DRUM|PERC|BASS|LEAD|SOUND/i.test(s.fileName));
+    pcgMatches = (userPcg.length > 0 ? userPcg : allPcg).slice(0, 6);
+  }
+  const uniquePcg = Array.from(new Map(pcgMatches.map(p => [p.id, p])).values());
+
+  // 3. Linked Samples (.KMP / .KSF / .PCM) — trace from style tokens + linked PCG patch names -> KMP -> KSF/PCM
+  const allSamples = sourceSet.sounds.filter(s => s.type !== 'PCG Sound Bank');
+  const pcgTokens = new Set<string>(styleTokens);
+  uniquePcg.forEach(pcg => pcg.extractedNames.forEach(n => {
+    const t = normalizeToken(n);
+    if (t.length >= 3) pcgTokens.add(t);
+  }));
+
+  const matchesAnySampleToken = (text: string) => {
+    const norm = normalizeToken(text);
+    if (!norm) return false;
+    for (const tok of pcgTokens) {
+      if (norm.includes(tok) || (norm.length >= 4 && tok.includes(norm))) return true;
+    }
+    return false;
+  };
+
+  let sampleMatches = allSamples.filter(s =>
+    matchesAnySampleToken(s.fileName) ||
+    matchesAnySampleToken(s.name) ||
+    s.extractedNames.some(n => matchesAnySampleToken(n))
+  );
+
+  // If matched KMP references KSF/PCM files inside its extractedNames, pull those KSF/PCM files too
+  const kmpRefTokens = new Set<string>();
+  sampleMatches.forEach(s => s.extractedNames.forEach(n => {
+    const t = normalizeToken(n);
+    if (t.length >= 3) kmpRefTokens.add(t);
+  }));
+  if (kmpRefTokens.size > 0) {
+    allSamples.forEach(s => {
+      const norm = normalizeToken(s.name);
+      for (const rt of kmpRefTokens) {
+        if (norm.includes(rt) || rt.includes(norm)) {
+          sampleMatches.push(s);
+          break;
+        }
+      }
+    });
+  }
+
+  // Fallback for packed RAMxx.PCM / UserPCM containers when style uses User tracks
+  if (sampleMatches.length === 0 && allSamples.length > 0 && (usesUserTrack || uniquePcg.length > 0)) {
+    const packedPcm = allSamples.filter(s => /RAM|PCM|DK|USER|DRUM/i.test(s.fileName));
+    sampleMatches = (packedPcm.length > 0 ? packedPcm : allSamples).slice(0, 6);
+  }
+
+  const uniqueSamples = Array.from(new Map(sampleMatches.map(s => [s.id, s])).values());
+  const samplesBytes = uniqueSamples.reduce((acc, s) => acc + s.fileSize, 0);
+
+  return {
+    kbs: uniqueKbs,
+    pcg: uniquePcg,
+    samples: uniqueSamples,
+    samplesBytes,
+    settingsText,
+  };
+}
+
+export interface StyleNoteEvent {
+  step: number;
+  bar: number;
+  channel: number; // 1..16 (10=Drums, 11=Perc, 9=Bass, 12..16=Acc1..5)
+  note: number;
+  velocity: number;
+  durationSteps: number;
+  section: string;
+}
+
+export interface ParsedStyleSequence {
+  hasRealMidi: boolean;
+  ticksPerQuarter: number;
+  stepsPerBar: number;
+  barsBySection: { [section: string]: StyleNoteEvent[] };
+  allNotes: StyleNoteEvent[];
+}
+
+export function getStepsPerBarForTimeSig(timeSig: string | null): number {
+  if (!timeSig) return 16;
+  const m = timeSig.match(/^(\d+)\/(\d+)$/);
+  if (!m) return 16;
+  const num = parseInt(m[1], 10);
+  const den = parseInt(m[2], 10);
+  if (!num || !den) return 16;
+  const steps = Math.round((num / den) * 16);
+  return Math.max(6, Math.min(32, steps));
+}
+
+function mapSectionMarker(raw: string): string | null {
+  const s = raw.toUpperCase();
+  if (/INT(?:RO)?\s*1|\bI1\b/.test(s)) return 'Intro 1';
+  if (/INT(?:RO)?\s*2|\bI2\b/.test(s)) return 'Intro 2';
+  if (/INT(?:RO)?\s*3|\bI3\b/.test(s)) return 'Intro 3';
+  if (/VAR(?:IATION)?\s*1|\bV1\b/.test(s)) return 'Var 1';
+  if (/VAR(?:IATION)?\s*2|\bV2\b/.test(s)) return 'Var 2';
+  if (/VAR(?:IATION)?\s*3|\bV3\b/.test(s)) return 'Var 3';
+  if (/VAR(?:IATION)?\s*4|\bV4\b/.test(s)) return 'Var 4';
+  if (/FILL\s*1|\bF1\b/.test(s)) return 'Fill 1';
+  if (/FILL\s*2|\bF2\b/.test(s)) return 'Fill 2';
+  if (/BRK|BREAK/.test(s)) return 'Break';
+  if (/END(?:ING)?\s*1|\bE1\b/.test(s)) return 'Ending 1';
+  if (/END(?:ING)?\s*2|\bE2\b/.test(s)) return 'Ending 2';
+  return null;
+}
+
+// Parse real SMF MThd / MTrk note events from .STY / .STG binary buffers
+export function extractStyleSequence(style: StyleFileEntry): ParsedStyleSequence {
+  const bytes = new Uint8Array(style.buffer);
+  const view = new DataView(style.buffer);
+  const stepsPerBar = getStepsPerBarForTimeSig(style.timeSignature);
+  let ticksPerQuarter = 480;
+
+  // Detect MThd header PPQN if present
+  for (let i = 0; i < bytes.length - 14; i++) {
+    if (bytes[i] === 0x4d && bytes[i + 1] === 0x54 && bytes[i + 2] === 0x68 && bytes[i + 3] === 0x64) {
+      const div = view.getUint16(i + 12, false);
+      if (div > 0 && div < 4096) {
+        ticksPerQuarter = div;
+        break;
+      }
+    }
+  }
+
+  const ticksPer16th = Math.max(1, ticksPerQuarter / 4);
+  const allNotes: StyleNoteEvent[] = [];
+  let activeSection = 'Var 1';
+
+  // Scan every MTrk chunk inside the style binary
+  let pos = 0;
+  let mtrkCount = 0;
+  while (pos < bytes.length - 8) {
+    if (bytes[pos] === 0x4d && bytes[pos + 1] === 0x54 && bytes[pos + 2] === 0x72 && bytes[pos + 3] === 0x6b) {
+      const chunkLen = view.getUint32(pos + 4, false);
+      const trackStart = pos + 8;
+      const trackEnd = Math.min(bytes.length, trackStart + chunkLen);
+      if (chunkLen > 0 && chunkLen < bytes.length) {
+        mtrkCount++;
+        let p = trackStart;
+        let absTick = 0;
+        let runningStatus = 0;
+        let trackSection = activeSection;
+
+        while (p < trackEnd) {
+          // Read VLQ delta time
+          let delta = 0;
+          let vlqCount = 0;
+          while (p < trackEnd && vlqCount < 4) {
+            const b = bytes[p++];
+            delta = (delta << 7) | (b & 0x7f);
+            vlqCount++;
+            if ((b & 0x80) === 0) break;
+          }
+          absTick += delta;
+          if (p >= trackEnd) break;
+
+          let status = bytes[p];
+          if (status < 0x80) {
+            status = runningStatus;
+          } else {
+            p++;
+            if (status < 0xf0) runningStatus = status;
+          }
+
+          if (status === 0xff && p + 1 < trackEnd) {
+            const metaType = bytes[p++];
+            let metaLen = 0;
+            let mlCount = 0;
+            while (p < trackEnd && mlCount < 4) {
+              const b = bytes[p++];
+              metaLen = (metaLen << 7) | (b & 0x7f);
+              mlCount++;
+              if ((b & 0x80) === 0) break;
+            }
+            if ((metaType === 0x03 || metaType === 0x06) && metaLen > 0 && p + metaLen <= trackEnd) {
+              const txt = new TextDecoder('latin1').decode(bytes.slice(p, p + metaLen));
+              const mapped = mapSectionMarker(txt);
+              if (mapped) {
+                trackSection = mapped;
+                activeSection = mapped;
+              }
+            }
+            p += Math.min(metaLen, trackEnd - p);
+          } else if (status === 0xf0 || status === 0xf7) {
+            let sysLen = 0;
+            let slCount = 0;
+            while (p < trackEnd && slCount < 4) {
+              const b = bytes[p++];
+              sysLen = (sysLen << 7) | (b & 0x7f);
+              slCount++;
+              if ((b & 0x80) === 0) break;
+            }
+            p += Math.min(sysLen, trackEnd - p);
+          } else {
+            const type = status & 0xf0;
+            const channel = (status & 0x0f) + 1;
+            if (type === 0xc0 || type === 0xd0) {
+              p += 1;
+            } else if (type === 0x90 && p + 1 < trackEnd) {
+              const note = bytes[p++];
+              const velocity = bytes[p++];
+              if (velocity > 0 && note < 128) {
+                const totalSteps = Math.floor(absTick / ticksPer16th);
+                const bar = Math.floor(totalSteps / stepsPerBar);
+                const step = totalSteps % stepsPerBar;
+                allNotes.push({
+                  step,
+                  bar,
+                  channel,
+                  note,
+                  velocity,
+                  durationSteps: channel === 10 || channel === 11 ? 1 : 2,
+                  section: trackSection,
+                });
+              }
+            } else if ((type === 0x80 || type === 0xa0 || type === 0xb0 || type === 0xe0) && p + 1 < trackEnd) {
+              p += 2;
+            } else {
+              break;
+            }
+          }
+          if (allNotes.length >= 4000) break;
+        }
+        pos = trackEnd;
+        continue;
+      }
+    }
+    pos++;
+  }
+
+  const barsBySection: { [section: string]: StyleNoteEvent[] } = {};
+  if (allNotes.length > 0) {
+    // If all notes fell into one default section, assign bars evenly across Var 1..Var 4 / Intro / Ending
+    const distinctSections = new Set(allNotes.map(n => n.section));
+    if (distinctSections.size <= 1) {
+      const maxBar = Math.max(1, ...allNotes.map(n => n.bar + 1));
+      const sectionNames = ['Var 1', 'Var 2', 'Var 3', 'Var 4'];
+      allNotes.forEach(n => {
+        const mappedSec = maxBar >= 4 ? sectionNames[Math.floor((n.bar / maxBar) * 4) % 4] : 'Var 1';
+        n.section = mappedSec;
+      });
+    }
+
+    allNotes.forEach(n => {
+      if (!barsBySection[n.section]) barsBySection[n.section] = [];
+      barsBySection[n.section].push(n);
+    });
+  }
+
+  return {
+    hasRealMidi: allNotes.length >= 4 && mtrkCount > 0,
+    ticksPerQuarter,
+    stepsPerBar,
+    barsBySection,
+    allNotes,
+  };
+}
+

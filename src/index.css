@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+/* COCESKI STUDIO Custom Scrollbars & Workstation Feel */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #07111e;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1f395c;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #0ea5e9;
+}
+
+body {
+  background-color: #07111e;
+  color: #f1f5f9;
+}
