@@ -536,7 +536,7 @@ export const GaSampleManagerView: React.FC<SampleManagerProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {filtered.map(({ origin, item }) => {
-            const meta = inspectPcmSample(item.buffer);
+            const meta = inspectPcmSample(item.buffer, item.fileSize);
             const isPcmFile = !item.fileName.toUpperCase().endsWith('.PCG');
             return (
               <div key={`${origin}_${item.id}`} className="bg-[#102036] border border-[#1f395c] rounded-xl p-3.5 flex flex-col gap-2 text-xs">
@@ -580,8 +580,11 @@ export const GaSampleManagerView: React.FC<SampleManagerProps> = ({
                       </button>
                     )}
                     <button
-                      onClick={() => {
-                        exportBufferAsWav(item.buffer, item.fileName);
+                      onClick={async () => {
+                        const exportBuf = (item.fileRef && item.buffer.byteLength < item.fileSize)
+                          ? await item.fileRef.arrayBuffer()
+                          : item.buffer;
+                        exportBufferAsWav(exportBuf, item.fileName);
                         notify('success', `Извезен WAV фајл од "${item.fileName}".`);
                       }}
                       className="px-2.5 py-1 bg-[#0ea5e9]/20 hover:bg-[#0ea5e9] text-[#0ea5e9] hover:text-white border border-[#0ea5e9]/40 rounded-lg font-bold text-[11px] flex items-center gap-1 transition-colors"

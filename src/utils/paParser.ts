@@ -27,9 +27,12 @@ export interface StyleFileEntry {
   name: string;
   fileName: string;
   fullPath: string;
+  relativePath?: string;
   bankName: string;
   fileSize: number;
   buffer: ArrayBuffer;
+  fileRef?: Blob;
+  isBankSubStyle?: boolean;
   tempo: number | null;
   timeSignature: string | null;
   styleBankCode: string | null;
@@ -48,9 +51,10 @@ export interface SoundFileEntry {
   name: string;
   fileName: string;
   fullPath: string;
+  relativePath?: string;
   fileSize: number;
   buffer: ArrayBuffer;
-  fileRef?: File;
+  fileRef?: Blob;
   type: string;
   extractedNames: string[];
 }
@@ -59,7 +63,11 @@ export interface PadFileEntry {
   id: string;
   name: string;
   fileName: string;
+  fullPath: string;
+  relativePath?: string;
   fileSize: number;
+  buffer: ArrayBuffer;
+  fileRef?: Blob;
 }
 
 export interface PerformanceFileEntry {
@@ -67,9 +75,21 @@ export interface PerformanceFileEntry {
   name: string;
   fileName: string;
   fullPath: string;
+  relativePath?: string;
   bankName: string;
   fileSize: number;
   buffer: ArrayBuffer;
+  fileRef?: Blob;
+}
+
+export interface ExtraFileEntry {
+  id: string;
+  fileName: string;
+  fullPath: string;
+  relativePath: string;
+  fileSize: number;
+  buffer: ArrayBuffer;
+  fileRef?: Blob;
 }
 
 export interface LoadProgressInfo {
@@ -88,6 +108,7 @@ export interface ParsedSetData {
   sounds: SoundFileEntry[];
   pads: PadFileEntry[];
   performances: PerformanceFileEntry[];
+  extraFiles: ExtraFileEntry[];
   pcmTotalBytes: number;
   totalBytes: number;
   rawFilesCount: number;
@@ -383,8 +404,8 @@ function tryExtractBankSubStyles(
     }
   }
 
-  // Strategy 2: If no MThd track names found, scan Korg TOC / style header block strings
-  if (entries.length < 2) {
+  // Strategy 2: Only for known multi-style bank containers (e.g. USER01.STY) or >256KB files, scan Korg TOC header strings
+  if (entries.length < 2 && (isBankContainerName || buffer.byteLength > 262144)) {
     entries.length = 0;
     seenNames.clear();
     // Look in the first 32KB for clean null-terminated Korg style slot strings (len 3..24)
@@ -425,23 +446,25 @@ function tryExtractBankSubStyles(
     return entries.slice(0, 64).map((entry, idx) => {
       const nextOffset = idx + 1 < entries.length ? entries[idx + 1].offset : buffer.byteLength;
       const sliceLen = Math.max(256, nextOffset - entry.offset);
-      const subBuf = buffer.slice(entry.offset, Math.min(buffer.byteLength, entry.offset + Math.min(sliceLen, 131072)));
-      return parseSingleStyleBuffer(fileName, fullPath, bankName, subBuf, entry.name);
+      const subBuf = buffer.slice(entry.offset, Math.min(buffer.byteLength, entry.offset + sliceLen));
+      const parsed = parseSingleStyleBuffer(fileName, fullPath, bankName, subBuf, entry.name);
+      parsed.isBankSubStyle = true;
+      return parsed;
     });
   }
 
   return null;
 }
 
-// Parse Sound .PCG file for readable patch names
+// Parse Sound .PCG / .KMP file for readable patch and multisample names (scan up to 4MB)
 function parsePcgSoundNames(buffer: ArrayBuffer): string[] {
   const bytes = new Uint8Array(buffer);
   const names: string[] = [];
   const seen = new Set<string>();
-  const scanLen = Math.min(bytes.length, 65536);
+  const scanLen = Math.min(bytes.length, 4 * 1024 * 1024);
 
   let i = 16;
-  while (i < scanLen && names.length < 128) {
+  while (i < scanLen && names.length < 4096) {
     if (bytes[i - 1] === 0x00 && bytes[i] >= 0x20 && bytes[i] <= 0x7e) {
       let end = i;
       while (end < scanLen && bytes[end] >= 0x20 && bytes[end] <= 0x7e && end - i < 24) {
@@ -481,32 +504,60 @@ function detectModelFromFiles(paths: string[]): string {
   return 'Pa4X';
 }
 
+const KORG_ROOT_FOLDERS = new Set([
+  'STYLE', 'STYLES', 'SOUND', 'PCM', 'MULTISMP', 'PAD', 'PERFORM', 'PERFORMANCE',
+  'KEYBOARDSET', 'SONGBOOK', 'GLOBAL', 'SETTINGS', 'VOICEPRESET', 'CHORDSEQUENCE',
+  'GUITARPRESET', 'MATRIXPRESET', 'MAXXAUDIOPRESET', 'MIDIPRESET', 'QTPRESET',
+  'USERPCM', 'RAM'
+]);
+
+export function getSetRelativePath(fullPath: string): string {
+  const normalized = fullPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length === 0) return normalized;
+  const rootIdx = parts.findIndex(p => KORG_ROOT_FOLDERS.has(p.toUpperCase()));
+  if (rootIdx >= 0) {
+    return parts.slice(rootIdx).join('/');
+  }
+  if (parts.length > 1 && /\.(SET|KST)$/i.test(parts[0])) {
+    return parts.slice(1).join('/');
+  }
+  if (parts.length > 1) {
+    return parts.slice(1).join('/');
+  }
+  return parts[0];
+}
+
 // Main parser for extracted files map (path -> ArrayBuffer) and optional raw sizes / File refs for huge PCM blobs
 export function parseSetFiles(
   filesMap: { [path: string]: ArrayBuffer },
   setName: string,
   modelOverride?: string,
   rawSizesMap?: { [path: string]: number },
-  fileRefsMap?: { [path: string]: File }
+  fileRefsMap?: { [path: string]: Blob }
 ): ParsedSetData {
   const styles: StyleFileEntry[] = [];
   const sounds: SoundFileEntry[] = [];
   const pads: PadFileEntry[] = [];
   const performances: PerformanceFileEntry[] = [];
+  const extraFiles: ExtraFileEntry[] = [];
   let pcmTotalBytes = 0;
   let totalBytes = 0;
   let rawFilesCount = 0;
 
   const paths = Object.keys(filesMap);
   const detectedModelHint = detectModelFromFiles(paths);
-  const looseStyles: { fileName: string; fullPath: string; buffer: ArrayBuffer }[] = [];
+  const looseStyles: { fileName: string; fullPath: string; relativePath: string; buffer: ArrayBuffer; fileRef?: Blob; actualSize: number }[] = [];
 
   for (const [fullPath, buffer] of Object.entries(filesMap)) {
     rawFilesCount++;
     const actualSize = rawSizesMap?.[fullPath] ?? buffer.byteLength;
+    const fileRef = fileRefsMap?.[fullPath];
     totalBytes += actualSize;
     const normalizedPath = fullPath.replace(/\\/g, '/');
+    const relativePath = getSetRelativePath(normalizedPath);
     const upperPath = normalizedPath.toUpperCase();
+    const slashUpperPath = '/' + upperPath.replace(/^\/+/, '');
     const parts = normalizedPath.split('/').filter(Boolean);
     const fileName = parts[parts.length - 1] || normalizedPath;
 
@@ -544,12 +595,20 @@ export function parseSetFiles(
           ? tryExtractBankSubStyles(fileName, normalizedPath, bankName, buffer, forceBankScan)
           : null;
         if (subStyles && subStyles.length > 0) {
+          subStyles.forEach(s => {
+            s.relativePath = relativePath;
+          });
           styles.push(...subStyles);
+          // Preserve intact multi-style bank container in extraFiles if needed, or mark sub-styles uniquely
         } else {
-          styles.push(parseSingleStyleBuffer(fileName, normalizedPath, bankName, buffer));
+          const single = parseSingleStyleBuffer(fileName, normalizedPath, bankName, buffer);
+          single.relativePath = relativePath;
+          single.fileRef = fileRef;
+          single.fileSize = actualSize;
+          styles.push(single);
         }
       } else {
-        looseStyles.push({ fileName, fullPath: normalizedPath, buffer });
+        looseStyles.push({ fileName, fullPath: normalizedPath, relativePath, buffer, fileRef, actualSize });
       }
     } else if (
       upperPath.endsWith('.PRF') ||
@@ -567,9 +626,11 @@ export function parseSetFiles(
         name: fileName.replace(/\.[^/.]+$/, ''),
         fileName,
         fullPath: normalizedPath,
+        relativePath,
         bankName: perfBank,
         fileSize: actualSize,
         buffer,
+        fileRef,
       });
     } else if (
       upperPath.endsWith('.PCG') ||
@@ -578,29 +639,53 @@ export function parseSetFiles(
       upperPath.endsWith('.KSF') ||
       upperPath.endsWith('.KSC') ||
       upperPath.endsWith('.PCM') ||
-      upperPath.includes('/PCM/') ||
-      upperPath.includes('/SOUND/')
+      slashUpperPath.includes('/PCM/') ||
+      slashUpperPath.includes('/MULTISMP/') ||
+      slashUpperPath.includes('/USERPCM/') ||
+      slashUpperPath.includes('/SOUND/')
     ) {
-      const isPcm = upperPath.endsWith('.KMP') || upperPath.endsWith('.KSF') || upperPath.endsWith('.PCM') || upperPath.includes('/PCM/');
-      const isPcg = !isPcm && (upperPath.endsWith('.PCG') || upperPath.endsWith('.SND') || upperPath.endsWith('.KSC') || upperPath.includes('/SOUND/'));
+      const isPcm =
+        upperPath.endsWith('.KMP') ||
+        upperPath.endsWith('.KSF') ||
+        upperPath.endsWith('.PCM') ||
+        slashUpperPath.includes('/PCM/') ||
+        slashUpperPath.includes('/MULTISMP/') ||
+        slashUpperPath.includes('/USERPCM/');
+      const isPcg = !isPcm && (upperPath.endsWith('.PCG') || upperPath.endsWith('.SND') || upperPath.endsWith('.KSC') || slashUpperPath.includes('/SOUND/'));
       if (isPcm) pcmTotalBytes += actualSize;
       sounds.push({
         id: Math.random().toString(36).substring(2, 10),
         name: fileName.replace(/\.[^/.]+$/, ''),
         fileName,
         fullPath: normalizedPath,
+        relativePath,
         fileSize: actualSize,
         buffer,
-        fileRef: fileRefsMap?.[fullPath],
+        fileRef,
         type: isPcg ? 'PCG Sound Bank' : 'PCM Sample / Multisample',
         extractedNames: (isPcg || upperPath.endsWith('.KMP')) ? parsePcgSoundNames(buffer) : [],
       });
-    } else if (upperPath.endsWith('.PAD') || upperPath.includes('/PAD/')) {
+    } else if (upperPath.endsWith('.PAD') || slashUpperPath.includes('/PAD/')) {
       pads.push({
         id: Math.random().toString(36).substring(2, 10),
         name: fileName.replace(/\.[^/.]+$/, ''),
         fileName,
+        fullPath: normalizedPath,
+        relativePath,
         fileSize: actualSize,
+        buffer,
+        fileRef,
+      });
+    } else {
+      // Preserve ALL remaining Korg SET files (GLOBAL, SONGBOOK, SETTINGS, VOICEPRESET, etc.) so zero bytes are lost
+      extraFiles.push({
+        id: Math.random().toString(36).substring(2, 10),
+        fileName,
+        fullPath: normalizedPath,
+        relativePath,
+        fileSize: actualSize,
+        buffer,
+        fileRef,
       });
     }
   }
@@ -609,7 +694,11 @@ export function parseSetFiles(
   looseStyles.forEach((item, idx) => {
     const userBankNum = Math.floor(idx / 48) + 1;
     const assignedBank = `USER${String(userBankNum).padStart(2, '0')}`;
-    styles.push(parseSingleStyleBuffer(item.fileName, item.fullPath, assignedBank, item.buffer));
+    const parsed = parseSingleStyleBuffer(item.fileName, item.fullPath, assignedBank, item.buffer);
+    parsed.relativePath = item.relativePath;
+    parsed.fileRef = item.fileRef;
+    parsed.fileSize = item.actualSize;
+    styles.push(parsed);
   });
 
   // Collect unique banks in order
@@ -624,6 +713,7 @@ export function parseSetFiles(
     sounds,
     pads,
     performances,
+    extraFiles,
     pcmTotalBytes,
     totalBytes,
     rawFilesCount,
@@ -631,7 +721,7 @@ export function parseSetFiles(
   };
 }
 
-// Read .ZIP file via JSZip with live progress reporting
+// Read .ZIP file via JSZip with live progress reporting (keeps >4MB binaries as Blob refs to prevent RAM exhaustion)
 export async function parseZipFile(
   file: File,
   modelOverride?: string,
@@ -644,15 +734,34 @@ export async function parseZipFile(
   const total = Math.max(1, entries.length);
   const filesMap: { [path: string]: ArrayBuffer } = {};
   const rawSizesMap: { [path: string]: number } = {};
+  const fileRefsMap: { [path: string]: Blob } = {};
 
   for (let i = 0; i < entries.length; i++) {
     const [path, zipEntry] = entries[i];
+    const uncompressedHint = (zipEntry as any)._data?.uncompressedSize ?? 0;
     const upper = path.toUpperCase();
-    const approxSize: number | undefined = (zipEntry as any)._data?.uncompressedSize;
-    const isHugePcm = (upper.includes('/PCM/') || upper.endsWith('.PCM')) && typeof approxSize === 'number' && approxSize > 2 * 1024 * 1024;
-    const rawBuf = await zipEntry.async('arraybuffer');
-    rawSizesMap[path] = rawBuf.byteLength;
-    filesMap[path] = isHugePcm ? rawBuf.slice(0, 65536) : rawBuf;
+    const isLikelyLargeBinary =
+      uncompressedHint > 4 * 1024 * 1024 ||
+      upper.endsWith('.PCM') ||
+      upper.endsWith('.KSF') ||
+      upper.endsWith('.KMP') ||
+      upper.endsWith('.WAV') ||
+      upper.endsWith('.SNG');
+
+    if (isLikelyLargeBinary) {
+      const blob = await zipEntry.async('blob');
+      rawSizesMap[path] = blob.size;
+      if (blob.size > 4 * 1024 * 1024) {
+        fileRefsMap[path] = blob;
+        filesMap[path] = await blob.slice(0, 65536).arrayBuffer();
+      } else {
+        filesMap[path] = await blob.arrayBuffer();
+      }
+    } else {
+      const rawBuf = await zipEntry.async('arraybuffer');
+      rawSizesMap[path] = rawBuf.byteLength;
+      filesMap[path] = rawBuf;
+    }
 
     if (i % 15 === 0 || i === entries.length - 1) {
       onProgress?.({
@@ -667,7 +776,7 @@ export async function parseZipFile(
   }
 
   const setName = file.name.replace(/\.zip$/i, '');
-  const parsed = parseSetFiles(filesMap, setName, modelOverride, rawSizesMap);
+  const parsed = parseSetFiles(filesMap, setName, modelOverride, rawSizesMap, fileRefsMap);
   onProgress?.({ percent: 100, processed: total, total, currentFile: setName, phase: 'Завршено!' });
   return parsed;
 }
@@ -680,7 +789,7 @@ export async function parseDirectoryFiles(
 ): Promise<ParsedSetData> {
   const filesMap: { [path: string]: ArrayBuffer } = {};
   const rawSizesMap: { [path: string]: number } = {};
-  const fileRefsMap: { [path: string]: File } = {};
+  const fileRefsMap: { [path: string]: Blob } = {};
   let setName = 'Loaded_SET';
 
   const arr = Array.from(fileList);
@@ -688,20 +797,21 @@ export async function parseDirectoryFiles(
 
   for (let i = 0; i < arr.length; i++) {
     const file = arr[i];
-    const fullPath = (file as any).webkitRelativePath || file.name;
+    const fullPath = ((file as any).webkitRelativePath || file.name).replace(/\\/g, '/');
     if (i === 0 && fullPath.includes('/')) {
       setName = fullPath.split('/')[0];
     } else if (i === 0 && arr.length === 1) {
       setName = file.name.replace(/\.[^/.]+$/, '');
     }
 
-    const upper = fullPath.toUpperCase();
-    const isHugePcm = (upper.includes('/PCM/') || upper.endsWith('.PCM')) && file.size > 2 * 1024 * 1024;
     rawSizesMap[fullPath] = file.size;
     fileRefsMap[fullPath] = file;
 
-    // For multi-MB raw PCM blobs, read only the 64KB header slice so huge 1.5GB sets load fast without OOM
-    const buffer = isHugePcm
+    // For ANY large binary file (> 4MB) on disk, store 64KB header slice in RAM + keep full File handle in fileRefsMap
+    // so 600MB-2GB+ sets load instantly and export 100% of all bytes directly from disk File handle.
+    const isHugeBinary = file.size > 4 * 1024 * 1024;
+
+    const buffer = isHugeBinary
       ? await file.slice(0, 65536).arrayBuffer()
       : await file.arrayBuffer();
     filesMap[fullPath] = buffer;
@@ -727,11 +837,12 @@ export interface ResolvedStyleBundle {
   kbs: PerformanceFileEntry[];
   pcg: SoundFileEntry[];
   samples: SoundFileEntry[];
+  pads: PadFileEntry[];
   samplesBytes: number;
   settingsText: string;
 }
 
-// Resolve all Keyboard Sets, PCG Sound Banks, Samples (.KMP/.KSF/.PCM), and Settings belonging to a Style
+// Resolve all Keyboard Sets, PCG Sound Banks, Samples (.KMP/.KSF/.PCM), Pads, and Settings belonging to a Style
 export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetData | null): ResolvedStyleBundle {
   const tracksActive = style.tracks.filter(t => t.soundNum !== null);
   const settingsParts: string[] = [];
@@ -742,7 +853,7 @@ export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetDa
   const settingsText = settingsParts.join(' · ') || 'Binary Style + STS';
 
   if (!sourceSet) {
-    return { kbs: [], pcg: [], samples: [], samplesBytes: 0, settingsText };
+    return { kbs: [], pcg: [], samples: [], pads: [], samplesBytes: 0, settingsText };
   }
 
   const normalizeToken = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -775,24 +886,23 @@ export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetDa
     if (p.bankName && style.bankName && normalizeToken(p.bankName) === normalizeToken(style.bankName)) return true;
     return false;
   });
-  // If bank has aligned performance slots and exact match is small, include aligned performance in same index
   if (kbsMatches.length === 0 && styleBankIdx >= 0 && styleBankIdx < sourceSet.performances.length) {
     kbsMatches.push(sourceSet.performances[styleBankIdx]);
   }
-  const uniqueKbs = Array.from(new Map(kbsMatches.map(k => [k.id, k])).values()).slice(0, 8);
+  const uniqueKbs = Array.from(new Map(kbsMatches.map(k => [k.id, k])).values());
 
-  // 2. Linked PCG Sound Banks (User Sound / DrumKit / referenced PCG)
+  // 2. Linked PCG Sound Banks (User Sound / DrumKit / referenced PCG — never truncated)
   const allPcg = sourceSet.sounds.filter(s => s.type === 'PCG Sound Bank');
-  const usesUserTrack = tracksActive.some(t => (t.bankMsb ?? 0) >= 64 || t.channel === 10 || t.channel === 11);
+  const usesUserTrack = tracksActive.some(t => (t.bankMsb ?? 0) >= 64 || (t.bankLsb ?? 0) >= 64 || t.channel === 10 || t.channel === 11);
   let pcgMatches = allPcg.filter(s =>
     matchesTokens(s.fileName) ||
     matchesTokens(s.name) ||
     s.extractedNames.some(n => matchesTokens(n))
   );
-  if (pcgMatches.length === 0 && (usesUserTrack || tracksActive.length > 0) && allPcg.length > 0) {
-    // Include User DrumKit / User Sound PCG banks so User sounds & kits used by the style exist in SET 2
+  if (pcgMatches.length === 0 && (usesUserTrack || tracksActive.length > 0 || style.referencedStrings.length > 0) && allPcg.length > 0) {
+    // Include ALL User DrumKit / User Sound PCG banks so User sounds & kits used by the style work 100% on the keyboard
     const userPcg = allPcg.filter(s => /USER|DK|DRUM|PERC|BASS|LEAD|SOUND/i.test(s.fileName));
-    pcgMatches = (userPcg.length > 0 ? userPcg : allPcg).slice(0, 6);
+    pcgMatches = userPcg.length > 0 ? userPcg : allPcg;
   }
   const uniquePcg = Array.from(new Map(pcgMatches.map(p => [p.id, p])).values());
 
@@ -837,19 +947,44 @@ export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetDa
     });
   }
 
-  // Fallback for packed RAMxx.PCM / UserPCM containers when style uses User tracks
-  if (sampleMatches.length === 0 && allSamples.length > 0 && (usesUserTrack || uniquePcg.length > 0)) {
-    const packedPcm = allSamples.filter(s => /RAM|PCM|DK|USER|DRUM/i.test(s.fileName));
-    sampleMatches = (packedPcm.length > 0 ? packedPcm : allSamples).slice(0, 6);
+  // In Korg Pa sets, PCM/*.PCM + PCM/*.KSF + MULTISMP/*.KMP containers hold shared DrumKit & User Sound samples
+  // referenced by binary index tables inside USER*.PCG. Include all shared sample containers when the style uses User/PCG sounds.
+  const hasUserSoundLink =
+    usesUserTrack ||
+    uniquePcg.length > 0 ||
+    style.referencedStrings.length > 0 ||
+    (style.styleBankCode === 'KORG' && allSamples.length > 0);
+  const hasSharedSampleContainers = allSamples.some(s =>
+    /^(RAM|USER|PCM|DK|DRUM|S\d+)/i.test(s.fileName) ||
+    /\.(PCM|KMP|KSF)$/i.test(s.fileName)
+  );
+  if ((sampleMatches.length === 0 || hasSharedSampleContainers) && allSamples.length > 0 && hasUserSoundLink) {
+    const sharedSamples = allSamples.filter(s =>
+      /^(PCM|MULTISMP|USERPCM|RAM)\//i.test(s.relativePath || '') ||
+      /\.(PCM|KMP|KSF)$/i.test(s.fileName)
+    );
+    if (sampleMatches.length === 0) {
+      sampleMatches = sharedSamples.length > 0 ? sharedSamples : allSamples;
+    } else {
+      sharedSamples.forEach(s => sampleMatches.push(s));
+    }
   }
 
   const uniqueSamples = Array.from(new Map(sampleMatches.map(s => [s.id, s])).values());
   const samplesBytes = uniqueSamples.reduce((acc, s) => acc + s.fileSize, 0);
 
+  // 4. Linked PAD files
+  const matchedPads = (sourceSet.pads || []).filter(pad =>
+    matchesTokens(pad.name) ||
+    matchesTokens(pad.fileName) ||
+    normalizeToken(pad.fileName).includes(normalizeToken(style.bankName))
+  );
+
   return {
     kbs: uniqueKbs,
     pcg: uniquePcg,
     samples: uniqueSamples,
+    pads: matchedPads,
     samplesBytes,
     settingsText,
   };

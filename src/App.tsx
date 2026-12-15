@@ -13,8 +13,10 @@ import {
   Undo2, Redo2, History, Info, Play, Square, Volume2, ExternalLink
 } from 'lucide-react';
 import JSZip from 'jszip';
+import { buildStreamingZipBlob, writeStreamingZipToStream, ZipInputEntry } from './utils/zipBuilder';
+import { exportRealSetToDisk } from './utils/realSetExport';
 import {
-  ParsedSetData, StyleFileEntry, PerformanceFileEntry, SoundFileEntry, LoadProgressInfo,
+  ParsedSetData, StyleFileEntry, PerformanceFileEntry, SoundFileEntry, PadFileEntry, ExtraFileEntry, LoadProgressInfo,
   parseZipFile, parseDirectoryFiles, parseSetFiles, resolveStyleBundle
 } from './utils/paParser';
 import {
@@ -58,7 +60,7 @@ const RECENT_STORAGE_KEY = 'coceski_pa_recent_sets_v1';
 async function readDroppedDataTransfer(
   dataTransfer: DataTransfer,
   onProgress?: (info: LoadProgressInfo) => void
-): Promise<{ filesMap: { [path: string]: ArrayBuffer }; rawSizesMap: { [path: string]: number }; fileRefsMap: { [path: string]: File }; rootName: string } | { zipFile: File }> {
+): Promise<{ filesMap: { [path: string]: ArrayBuffer }; rawSizesMap: { [path: string]: number }; fileRefsMap: { [path: string]: Blob }; rootName: string } | { zipFile: File }> {
   const items = Array.from(dataTransfer.items || []);
   const files = Array.from(dataTransfer.files || []);
 
@@ -106,7 +108,7 @@ async function readDroppedDataTransfer(
   if (!usedEntries) {
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
-      const p = (f as any).webkitRelativePath || f.name;
+      const p = ((f as any).webkitRelativePath || f.name).replace(/\\/g, '/');
       if (i === 0) rootName = p.includes('/') ? p.split('/')[0] : f.name.replace(/\.[^/.]+$/, '');
       collectedFiles.push({ path: p, file: f });
     }
@@ -114,16 +116,16 @@ async function readDroppedDataTransfer(
 
   const filesMap: { [path: string]: ArrayBuffer } = {};
   const rawSizesMap: { [path: string]: number } = {};
-  const fileRefsMap: { [path: string]: File } = {};
+  const fileRefsMap: { [path: string]: Blob } = {};
   const total = Math.max(1, collectedFiles.length);
 
   for (let i = 0; i < collectedFiles.length; i++) {
     const { path, file } = collectedFiles[i];
-    const upper = path.toUpperCase();
-    const isHugePcm = (upper.includes('/PCM/') || upper.endsWith('.PCM')) && file.size > 2 * 1024 * 1024;
-    rawSizesMap[path] = file.size;
-    fileRefsMap[path] = file;
-    filesMap[path] = isHugePcm
+    const cleanPath = path.replace(/\\/g, '/');
+    const isHugeBinary = file.size > 4 * 1024 * 1024;
+    rawSizesMap[cleanPath] = file.size;
+    fileRefsMap[cleanPath] = file;
+    filesMap[cleanPath] = isHugeBinary
       ? await file.slice(0, 65536).arrayBuffer()
       : await file.arrayBuffer();
 
@@ -164,10 +166,12 @@ export default function App() {
   const [targetSlotsByBank, setTargetSlotsByBank] = useState<{ [bank: string]: (StyleFileEntry | null)[] }>({});
   const [selectedTargetSlotRefs, setSelectedTargetSlotRefs] = useState<Set<string>>(new Set()); // `${bank}::${idx}`
 
-  // Dual SET 2 editable Keyboard Sets, PCG Sounds, and Samples
+  // Dual SET 2 editable Keyboard Sets, PCG Sounds, Samples, Pads, and Extra Folders
   const [targetPerformances, setTargetPerformances] = useState<(PerformanceFileEntry & { isTransferred?: boolean })[]>([]);
   const [targetPcgSounds, setTargetPcgSounds] = useState<(SoundFileEntry & { isTransferred?: boolean })[]>([]);
   const [targetSamples, setTargetSamples] = useState<(SoundFileEntry & { isTransferred?: boolean })[]>([]);
+  const [targetPads, setTargetPads] = useState<(PadFileEntry & { isTransferred?: boolean })[]>([]);
+  const [targetExtraFiles, setTargetExtraFiles] = useState<ExtraFileEntry[]>([]);
   const [selectedSourceKbsBank, setSelectedSourceKbsBank] = useState<string>('ALL');
   const [selectedTargetKbsBank, setSelectedTargetKbsBank] = useState<string>('ALL');
   const [selectedSourceKbsIds, setSelectedSourceKbsIds] = useState<Set<string>>(new Set());
@@ -233,6 +237,7 @@ export default function App() {
   const [globalSearch, setGlobalSearch] = useState('');
   const [exportName, setExportName] = useState('Converted_Korg_Set');
   const [exportMode, setExportMode] = useState<'zip' | 'zip+json'>('zip+json');
+  const [exportTargetScope, setExportTargetScope] = useState<'auto' | 'target' | 'source'>('auto');
   const [draggedStyle, setDraggedStyle] = useState<StyleFileEntry | null>(null);
   const [inspectStyle, setInspectStyle] = useState<StyleFileEntry | null>(null);
   const [showCompatModal, setShowCompatModal] = useState(false);
@@ -294,6 +299,7 @@ export default function App() {
   const targetZipInputRef = useRef<HTMLInputElement>(null);
   const addFilesInputRef = useRef<HTMLInputElement>(null);
   const globalSearchRef = useRef<HTMLInputElement>(null);
+  const lastExportBlobUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     audioEngine.applyAudioSettings(audioSettings);
@@ -305,6 +311,10 @@ export default function App() {
     return () => {
       audioEngine.setOnStepDetailed(undefined);
       audioEngine.stopStyle();
+      if (lastExportBlobUrlRef.current) {
+        URL.revokeObjectURL(lastExportBlobUrlRef.current);
+        lastExportBlobUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -536,6 +546,8 @@ export default function App() {
     setTargetPerformances(data.performances.map(p => ({ ...p })));
     setTargetPcgSounds(pcgList.map(s => ({ ...s })));
     setTargetSamples(smpList.map(s => ({ ...s })));
+    setTargetPads((data.pads || []).map(p => ({ ...p })));
+    setTargetExtraFiles((data.extraFiles || []).map(e => ({ ...e })));
     setSelectedTargetKbsBank('ALL');
     setSelectedTargetKbsIds(new Set());
     setSelectedTargetPcgIds(new Set());
@@ -588,7 +600,7 @@ export default function App() {
 
       setSourceSet(data);
       setSourceModel(data.detectedModelHint || 'Pa4X');
-      setSelectedSourceBank(data.banks[0] || 'ALL');
+      setSelectedSourceBank('ALL');
       setSourceSearch('');
       setOrganizerSearch('');
       setGlobalSearch('');
@@ -672,9 +684,69 @@ export default function App() {
         ? await parseZipFile(files[0], targetModel, info => setLoadingProgress(info))
         : await parseDirectoryFiles(files, targetModel, info => setLoadingProgress(info));
 
-      transferStylesIntoTarget(data.styles, selectedTargetBank);
+      // Transfer styles along with ALL linked sounds/samples/KBS/pads resolved from the appended set `data`
+      const effectiveBank = selectedTargetBank === 'ALL_TARGET' ? 'User 1' : selectedTargetBank;
+      setTargetSlotsByBank(prev => {
+        const next = { ...prev };
+        const bankArr = [...(next[effectiveBank] || Array(48).fill(null))];
+        data.styles.forEach((st, idx) => {
+          const b = resolveStyleBundle(st, data);
+          const adapted: StyleFileEntry = {
+            ...st,
+            id: `${st.id}_app_${Date.now()}_${idx}`,
+            bankName: effectiveBank,
+            bundledSummary: {
+              kbsNames: b.kbs.map(k => k.name),
+              pcgNames: b.pcg.map(p => p.fileName),
+              sampleNames: b.samples.map(s => s.fileName),
+              samplesBytes: b.samplesBytes,
+              settingsText: b.settingsText,
+            },
+          };
+          const emptyIdx = bankArr.findIndex(x => x === null);
+          if (emptyIdx >= 0) bankArr[emptyIdx] = adapted;
+          else bankArr.push(adapted);
+        });
+        next[effectiveBank] = bankArr;
+        return next;
+      });
+      if (optAutoCopySounds) {
+        if (data.performances.length > 0) transferKbsIntoTarget(data.performances);
+        const appendPcg = data.sounds.filter(s => s.type === 'PCG Sound Bank');
+        const appendSamples = data.sounds.filter(s => s.type !== 'PCG Sound Bank');
+        if (appendPcg.length > 0) {
+          setTargetPcgSounds(prev => {
+            const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+            appendPcg.forEach(item => {
+              const key = (item.relativePath || item.fileName).toLowerCase();
+              if (optOverwrite || !map.has(key)) map.set(key, { ...item, isTransferred: true });
+            });
+            return Array.from(map.values());
+          });
+        }
+        if (appendSamples.length > 0) {
+          setTargetSamples(prev => {
+            const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+            appendSamples.forEach(item => {
+              const key = (item.relativePath || item.fileName).toLowerCase();
+              if (optOverwrite || !map.has(key)) map.set(key, { ...item, isTransferred: true });
+            });
+            return Array.from(map.values());
+          });
+        }
+        if (data.pads.length > 0) {
+          setTargetPads(prev => {
+            const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+            data.pads.forEach(item => {
+              const key = (item.relativePath || item.fileName).toLowerCase();
+              if (optOverwrite || !map.has(key)) map.set(key, { ...item, isTransferred: true });
+            });
+            return Array.from(map.values());
+          });
+        }
+      }
       setActiveView('transfer');
-      notify('success', `Додадени ${data.styles.length} ритми од "${data.setName}" во ${selectedTargetBank}.`);
+      notify('success', `Додадени ${data.styles.length} ритми, ${data.performances.length} KBS и ${data.sounds.length} звуци/семплови од "${data.setName}" во ${effectiveBank}.`);
       await new Promise(r => setTimeout(r, 180));
     } catch (err: any) {
       notify('error', `Грешка при додавање: ${err.message}`);
@@ -711,7 +783,7 @@ export default function App() {
       if (side === 'left') {
         setSourceSet(data);
         setSourceModel(data.detectedModelHint || 'Pa4X');
-        setSelectedSourceBank(data.banks[0] || 'ALL');
+        setSelectedSourceBank('ALL');
         setSourceSearch('');
         setOrganizerSearch('');
         setGlobalSearch('');
@@ -771,65 +843,56 @@ export default function App() {
     const styleBytes = targetAllTransferredStyles.reduce((acc, item) => acc + item.style.fileSize, 0);
     const samplesBytes = targetSamples.reduce((acc, s) => acc + s.fileSize, 0);
     const pcgBytes = targetPcgSounds.reduce((acc, s) => acc + s.fileSize, 0);
-    const fallbackBytes = (!targetSet && targetSamples.length === 0 && optAutoCopySounds && sourceSet && targetAllTransferredStyles.length > 0)
-      ? Math.min(sourceSet.pcmTotalBytes, targetAllTransferredStyles.length * 1.4 * 1024 * 1024)
-      : 0;
-    return (styleBytes + samplesBytes + pcgBytes + fallbackBytes) / (1024 * 1024);
-  }, [targetAllTransferredStyles, targetSamples, targetPcgSounds, targetSet, optAutoCopySounds, sourceSet]);
+    const perfBytes = targetPerformances.reduce((acc, p) => acc + p.fileSize, 0);
+    const padBytes = targetPads.reduce((acc, p) => acc + p.fileSize, 0);
+    const extraBytes = targetExtraFiles.reduce((acc, e) => acc + e.fileSize, 0);
+    return (styleBytes + samplesBytes + pcgBytes + perfBytes + padBytes + extraBytes) / (1024 * 1024);
+  }, [targetAllTransferredStyles, targetSamples, targetPcgSounds, targetPerformances, targetPads, targetExtraFiles]);
 
   const sourceSizeMb = useMemo(() => {
     if (!sourceSet) return 0;
-    return (sourceSet.pcmTotalBytes > 0 ? sourceSet.pcmTotalBytes : sourceSet.totalBytes) / (1024 * 1024);
+    return (sourceSet.totalBytes > 0 ? sourceSet.totalBytes : sourceSet.pcmTotalBytes) / (1024 * 1024);
   }, [sourceSet]);
 
   const isTargetRamExceeded = currentTargetRamLimitMb > 0 && targetRamUsedMb > currentTargetRamLimitMb;
 
-  // Transfer styles + ALL linked Samples, PCG Sounds, Keyboard Sets & Settings directly into SET 2
+  // Transfer styles + ALL linked Samples, PCG Sounds, Keyboard Sets, Pads & Settings directly into SET 2 (GA Studio workflow)
   const transferStylesIntoTarget = (stylesToMove: StyleFileEntry[], destBank: string, targetSlotIdx?: number) => {
     if (stylesToMove.length === 0) return;
 
     const bundledKbsMap = new Map<string, PerformanceFileEntry>();
     const bundledPcgMap = new Map<string, SoundFileEntry>();
     const bundledSampleMap = new Map<string, SoundFileEntry>();
+    const bundledPadMap = new Map<string, PadFileEntry>();
     const perStyleBundles = new Map<string, ReturnType<typeof resolveStyleBundle>>();
 
     stylesToMove.forEach(srcStyle => {
       const bundle = resolveStyleBundle(srcStyle, sourceSet);
       perStyleBundles.set(srcStyle.id, bundle);
       if (optAutoCopySounds) {
-        bundle.kbs.forEach(k => bundledKbsMap.set(k.id, k));
-        bundle.pcg.forEach(p => bundledPcgMap.set(p.fileName.toLowerCase(), p));
-        bundle.samples.forEach(s => bundledSampleMap.set(s.fileName.toLowerCase(), s));
+        bundle.kbs.forEach(k => bundledKbsMap.set((k.relativePath || k.fileName).toLowerCase(), k));
+        bundle.pcg.forEach(p => bundledPcgMap.set((p.relativePath || p.fileName).toLowerCase(), p));
+        bundle.samples.forEach(s => bundledSampleMap.set((s.relativePath || s.fileName).toLowerCase(), s));
+        bundle.pads.forEach(pad => bundledPadMap.set((pad.relativePath || pad.fileName).toLowerCase(), pad));
       }
     });
 
-    if (optAutoCopySounds && sourceSet) {
-      sourceSet.sounds.forEach(s => {
-        if (s.type === 'PCG Sound Bank') {
-          bundledPcgMap.set(s.fileName.toLowerCase(), s);
-        } else {
-          bundledSampleMap.set(s.fileName.toLowerCase(), s);
-        }
-      });
-      sourceSet.performances.forEach(k => bundledKbsMap.set(k.id, k));
-    }
-
-    const existingPcgNames = new Set(targetPcgSounds.map(p => p.fileName.toLowerCase()));
-    const existingSampleNames = new Set(targetSamples.map(s => s.fileName.toLowerCase()));
-    const newPcgItems = Array.from(bundledPcgMap.values()).filter(p => optOverwrite || !existingPcgNames.has(p.fileName.toLowerCase()));
-    const newSampleItems = Array.from(bundledSampleMap.values()).filter(s => optOverwrite || !existingSampleNames.has(s.fileName.toLowerCase()));
+    const existingPcgKeys = new Set(targetPcgSounds.map(p => (p.relativePath || p.fileName).toLowerCase()));
+    const existingSampleKeys = new Set(targetSamples.map(s => (s.relativePath || s.fileName).toLowerCase()));
+    const existingPadKeys = new Set(targetPads.map(p => (p.relativePath || p.fileName).toLowerCase()));
+    const newPcgItems = Array.from(bundledPcgMap.values()).filter(p => optOverwrite || !existingPcgKeys.has((p.relativePath || p.fileName).toLowerCase()));
+    const newSampleItems = Array.from(bundledSampleMap.values()).filter(s => optOverwrite || !existingSampleKeys.has((s.relativePath || s.fileName).toLowerCase()));
     const newKbsItems = Array.from(bundledKbsMap.values());
+    const newPadItems = Array.from(bundledPadMap.values()).filter(p => optOverwrite || !existingPadKeys.has((p.relativePath || p.fileName).toLowerCase()));
 
     const addedBytes =
       stylesToMove.reduce((acc, s) => acc + s.fileSize, 0) +
       newPcgItems.reduce((acc, p) => acc + p.fileSize, 0) +
-      newSampleItems.reduce((acc, s) => acc + s.fileSize, 0);
+      newSampleItems.reduce((acc, s) => acc + s.fileSize, 0) +
+      newPadItems.reduce((acc, p) => acc + p.fileSize, 0);
 
     const projectedMb = targetRamUsedMb + addedBytes / (1024 * 1024);
-    if (currentTargetRamLimitMb > 0 && projectedMb > currentTargetRamLimitMb) {
-      notify('error', `RAM надминат за ${targetModel} (${projectedMb.toFixed(1)} MB > ${currentTargetRamLimitMb} MB)! Преносот е блокиран.`);
-      return;
-    }
+    const ramOverLimit = currentTargetRamLimitMb > 0 && projectedMb > currentTargetRamLimitMb;
 
     const effectiveDestBank = destBank === 'ALL_TARGET' ? 'User 1' : destBank;
 
@@ -883,7 +946,7 @@ export default function App() {
       return next;
     });
 
-    // Automatically push linked Keyboard Sets, PCG Sounds, and Samples into SET 2
+    // Automatically push linked Keyboard Sets, PCG Sounds, Samples, and Pads into SET 2
     if (optAutoCopySounds) {
       if (newKbsItems.length > 0) {
         setTargetPerformances(prev => {
@@ -902,7 +965,8 @@ export default function App() {
         setTargetPcgSounds(prev => {
           const next = [...prev];
           newPcgItems.forEach((item, idx) => {
-            const existIdx = next.findIndex(s => s.fileName.toLowerCase() === item.fileName.toLowerCase());
+            const key = (item.relativePath || item.fileName).toLowerCase();
+            const existIdx = next.findIndex(s => (s.relativePath || s.fileName).toLowerCase() === key);
             const cloned = { ...item, id: `${item.id}_stb_${Date.now()}_${idx}`, isTransferred: true };
             if (existIdx >= 0 && !optOverwrite) return;
             if (existIdx >= 0 && optOverwrite) next[existIdx] = cloned;
@@ -915,7 +979,22 @@ export default function App() {
         setTargetSamples(prev => {
           const next = [...prev];
           newSampleItems.forEach((item, idx) => {
-            const existIdx = next.findIndex(s => s.fileName.toLowerCase() === item.fileName.toLowerCase());
+            const key = (item.relativePath || item.fileName).toLowerCase();
+            const existIdx = next.findIndex(s => (s.relativePath || s.fileName).toLowerCase() === key);
+            const cloned = { ...item, id: `${item.id}_stb_${Date.now()}_${idx}`, isTransferred: true };
+            if (existIdx >= 0 && !optOverwrite) return;
+            if (existIdx >= 0 && optOverwrite) next[existIdx] = cloned;
+            else next.push(cloned);
+          });
+          return next;
+        });
+      }
+      if (newPadItems.length > 0) {
+        setTargetPads(prev => {
+          const next = [...prev];
+          newPadItems.forEach((item, idx) => {
+            const key = (item.relativePath || item.fileName).toLowerCase();
+            const existIdx = next.findIndex(p => (p.relativePath || p.fileName).toLowerCase() === key);
             const cloned = { ...item, id: `${item.id}_stb_${Date.now()}_${idx}`, isTransferred: true };
             if (existIdx >= 0 && !optOverwrite) return;
             if (existIdx >= 0 && optOverwrite) next[existIdx] = cloned;
@@ -932,11 +1011,13 @@ export default function App() {
       if (newKbsItems.length > 0) extras.push(`${newKbsItems.length} Keyboard Set`);
       if (newPcgItems.length > 0) extras.push(`${newPcgItems.length} PCG`);
       if (newSampleItems.length > 0) extras.push(`${newSampleItems.length} семплови`);
+      if (newPadItems.length > 0) extras.push(`${newPadItems.length} PAD`);
     }
     const extraSuffix = extras.length > 0 ? ` + поврзани (${extras.join(', ')})` : '';
+    const ramWarn = ramOverLimit ? ` (Внимание: вкупно ${projectedMb.toFixed(1)} MB надминува ${currentTargetRamLimitMb} MB RAM лимит за ${targetModel})` : '';
     notify(
-      'success',
-      `Пренесени ${stylesToMove.length} стил(ови) со сите подесувања (Tempo/Tracks/STS)${extraSuffix} во ${effectiveDestBank}!`
+      ramOverLimit ? 'info' : 'success',
+      `Пренесени ${stylesToMove.length} стил(ови) со сите подесувања (Tempo/Tracks/STS)${extraSuffix} во ${effectiveDestBank}!${ramWarn}`
     );
   };
 
@@ -1243,8 +1324,99 @@ export default function App() {
     setSelectedSourceIds(new Set());
   };
 
+  const mapSourceBankToTarget = (rawBank?: string): string => {
+    const bank = rawBank || 'User 1';
+    const uMatch = bank.match(/^USER\s*0?(\d+)$/i);
+    if (uMatch) return `User ${parseInt(uMatch[1], 10)}`;
+    return bank;
+  };
+
   const handleTransferAllVisible = () => {
-    if (!sourceSet || filteredSourceStyles.length === 0) return;
+    if (!sourceSet) return;
+    const isFullSetVisible =
+      selectedSourceBank === 'ALL' &&
+      !sourceSearch.trim() &&
+      !globalSearch.trim();
+    if (isFullSetVisible) {
+      const targetHasContent = Boolean(targetSet) || targetAllTransferredStyles.length > 0 || targetSamples.length > 0;
+      if (!targetHasContent) {
+        handleReplicateFullSet();
+        return;
+      }
+      // Target Set already has data: merge ALL banks + ALL PCG/Samples/KBS/Pads/Extra cleanly
+      pushUndoSnapshot();
+      setTargetSlotsByBank(prev => {
+        const next = { ...prev };
+        sourceSet.styles.forEach((st, idx) => {
+          const mappedBank = mapSourceBankToTarget(st.bankName) || 'User 1';
+          if (!next[mappedBank]) next[mappedBank] = Array(48).fill(null);
+          const arr = [...next[mappedBank]];
+          const existIdx = arr.findIndex(s => s && s.name === st.name);
+          const cloned: StyleFileEntry = { ...st, id: `${st.id}_all_${Date.now()}_${idx}`, bankName: mappedBank };
+          if (existIdx >= 0 && !optOverwrite) {
+            next[mappedBank] = arr;
+            return;
+          }
+          if (existIdx >= 0 && optOverwrite) {
+            arr[existIdx] = cloned;
+          } else {
+            const emptyIdx = arr.findIndex(x => x === null);
+            if (emptyIdx >= 0) arr[emptyIdx] = cloned;
+            else arr.push(cloned);
+          }
+          next[mappedBank] = arr;
+        });
+        return next;
+      });
+      if (optAutoCopySounds) {
+        if (sourceSet.performances.length > 0) transferKbsIntoTarget(sourceSet.performances);
+        const srcPcg = sourceSet.sounds.filter(s => s.type === 'PCG Sound Bank');
+        const srcSamples = sourceSet.sounds.filter(s => s.type !== 'PCG Sound Bank');
+        if (srcPcg.length > 0) {
+          setTargetPcgSounds(prev => {
+            const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+            srcPcg.forEach((v, i) => {
+              const k = (v.relativePath || v.fileName).toLowerCase();
+              if (optOverwrite || !map.has(k)) map.set(k, { ...v, id: `${v.id}_all_${i}`, isTransferred: true });
+            });
+            return Array.from(map.values());
+          });
+        }
+        if (srcSamples.length > 0) {
+          setTargetSamples(prev => {
+            const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+            srcSamples.forEach((v, i) => {
+              const k = (v.relativePath || v.fileName).toLowerCase();
+              if (optOverwrite || !map.has(k)) map.set(k, { ...v, id: `${v.id}_all_${i}`, isTransferred: true });
+            });
+            return Array.from(map.values());
+          });
+        }
+        if ((sourceSet.pads || []).length > 0) {
+          setTargetPads(prev => {
+            const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+            (sourceSet.pads || []).forEach((v, i) => {
+              const k = (v.relativePath || v.fileName).toLowerCase();
+              if (optOverwrite || !map.has(k)) map.set(k, { ...v, id: `${v.id}_all_${i}`, isTransferred: true });
+            });
+            return Array.from(map.values());
+          });
+        }
+        if ((sourceSet.extraFiles || []).length > 0) {
+          setTargetExtraFiles(prev => {
+            const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+            (sourceSet.extraFiles || []).forEach(v => {
+              const k = (v.relativePath || v.fileName).toLowerCase();
+              if (optOverwrite || !map.has(k)) map.set(k, { ...v });
+            });
+            return Array.from(map.values());
+          });
+        }
+      }
+      notify('success', `Пренесени сите ${sourceSet.styles.length} ритми, KBS, PCG, семплови и додатни фајлови од "${sourceSet.setName}" во SET 2.`);
+      return;
+    }
+    if (filteredSourceStyles.length === 0) return;
     transferStylesIntoTarget(filteredSourceStyles, selectedTargetBank);
   };
 
@@ -1278,6 +1450,8 @@ export default function App() {
     setTargetPerformances([]);
     setTargetPcgSounds([]);
     setTargetSamples([]);
+    setTargetPads([]);
+    setTargetExtraFiles([]);
     setSelectedTargetSlotRefs(new Set());
     setSelectedTargetKbsIds(new Set());
     setSelectedTargetPcgIds(new Set());
@@ -1364,7 +1538,7 @@ export default function App() {
     notify('success', `Префрлени ${items.length} семплови во SET 2.`);
   };
 
-  // Replicate 100% of Set 1 into Set 2 (Full 1:1 Copy of all styles, keyboard sets, PCG, PCM samples, pads, settings)
+  // Replicate 100% of Set 1 into Set 2 (Full 1:1 Copy of all styles, keyboard sets, PCG, PCM samples, pads, extra folders)
   const handleReplicateFullSet = () => {
     if (!sourceSet) {
       notify('error', 'Вчитајте изворен сет прво.');
@@ -1377,47 +1551,48 @@ export default function App() {
       nextSlots[b] = Array(48).fill(null);
     });
 
-    let bankIdx = 0;
+    const firstTargetBank = Object.keys(nextSlots)[0] || 'User 1';
     sourceSet.styles.forEach((st, idx) => {
-      const bankName = TARGET_BANKS_DEFAULT[bankIdx] || 'User 1';
-      const arr = nextSlots[bankName];
+      const mappedBank = mapSourceBankToTarget(st.bankName) || firstTargetBank;
+      if (!nextSlots[mappedBank]) {
+        nextSlots[mappedBank] = Array(48).fill(null);
+      }
+      const arr = nextSlots[mappedBank];
       const emptyIdx = arr.findIndex(x => x === null);
+      const clonedStyle: StyleFileEntry = {
+        ...st,
+        id: `${st.id}_repl_${idx}`,
+        bankName: mappedBank,
+      };
       if (emptyIdx >= 0) {
-        arr[emptyIdx] = { ...st, id: `${st.id}_repl_${idx}`, bankName };
+        arr[emptyIdx] = clonedStyle;
       } else {
-        bankIdx++;
-        if (bankIdx < TARGET_BANKS_DEFAULT.length) {
-          const nextArr = nextSlots[TARGET_BANKS_DEFAULT[bankIdx]];
-          const nextEmpty = nextArr.findIndex(x => x === null);
-          if (nextEmpty >= 0) nextArr[nextEmpty] = { ...st, id: `${st.id}_repl_${idx}`, bankName: TARGET_BANKS_DEFAULT[bankIdx] };
-        }
+        arr.push(clonedStyle);
       }
     });
     setTargetSlotsByBank(nextSlots);
 
-    if (sourceSet.performances && sourceSet.performances.length > 0) {
-      setTargetPerformances(sourceSet.performances.map((p, idx) => ({ ...p, id: `${p.id}_repl_${idx}`, isTransferred: true })));
-    }
+    setTargetPerformances((sourceSet.performances || []).map((p, idx) => ({ ...p, id: `${p.id}_repl_${idx}`, isTransferred: true })));
 
-    if (sourceSet.sounds && sourceSet.sounds.length > 0) {
-      const pcgList: SoundFileEntry[] = [];
-      const sampleList: SoundFileEntry[] = [];
-      sourceSet.sounds.forEach((s, idx) => {
-        const cloned = { ...s, id: `${s.id}_repl_${idx}`, isTransferred: true };
-        if (s.type === 'PCG Sound Bank') {
-          pcgList.push(cloned);
-        } else {
-          sampleList.push(cloned);
-        }
-      });
-      setTargetPcgSounds(pcgList);
-      setTargetSamples(sampleList);
-    }
+    const pcgList: (SoundFileEntry & { isTransferred?: boolean })[] = [];
+    const sampleList: (SoundFileEntry & { isTransferred?: boolean })[] = [];
+    (sourceSet.sounds || []).forEach((s, idx) => {
+      const cloned = { ...s, id: `${s.id}_repl_${idx}`, isTransferred: true };
+      if (s.type === 'PCG Sound Bank') {
+        pcgList.push(cloned);
+      } else {
+        sampleList.push(cloned);
+      }
+    });
+    setTargetPcgSounds(pcgList);
+    setTargetSamples(sampleList);
+    setTargetPads((sourceSet.pads || []).map((p, idx) => ({ ...p, id: `${p.id}_repl_${idx}`, isTransferred: true })));
+    setTargetExtraFiles((sourceSet.extraFiles || []).map(e => ({ ...e })));
 
-    notify('success', `Успешно пресликан целиот сет 100% (${sourceSet.setName})! Сите ${sourceSet.styles.length} ритми, Keyboard Set-ови, PCG и семплови се префрлени во SET 2.`);
+    notify('success', `Успешно пресликан целиот сет 100% (${sourceSet.setName})! Сите ${sourceSet.styles.length} ритми, ${sourceSet.performances.length} KBS, ${pcgList.length} PCG, ${sampleList.length} семплови, ${(sourceSet.pads || []).length} PAD и ${(sourceSet.extraFiles || []).length} додатни фајлови (${sourceSizeMb.toFixed(1)} MB) се префрлени во SET 2.`);
   };
 
-  // GA Magic Auto-Transfer (transfers Styles + all linked Samples, PCG, Keyboard Sets & Settings respecting RAM limit)
+  // GA Magic Auto-Transfer (transfers Styles + all linked Samples, PCG, Keyboard Sets, Pads & Extra Settings)
   const handleGaMagic = () => {
     if (!sourceSet || sourceSet.styles.length === 0) {
       notify('error', 'Вчитајте изворен сет прво за да стартувате GA Magic.');
@@ -1429,44 +1604,57 @@ export default function App() {
     TARGET_BANKS_DEFAULT.forEach(b => {
       nextSlots[b] = [...(targetSlotsByBank[b] || Array(48).fill(null))];
     });
+    Object.keys(targetSlotsByBank).forEach(b => {
+      if (!nextSlots[b]) nextSlots[b] = [...targetSlotsByBank[b]];
+    });
 
     const magicKbs = new Map<string, PerformanceFileEntry>();
     const magicPcg = new Map<string, SoundFileEntry>();
     const magicSamples = new Map<string, SoundFileEntry>();
+    const magicPads = new Map<string, PadFileEntry>();
 
     let runningBytes = targetRamUsedMb * 1024 * 1024;
-    const limitBytes = currentTargetRamLimitMb > 0 ? currentTargetRamLimitMb * 1024 * 1024 : Infinity;
 
     for (const st of sourceSet.styles) {
-      if (runningBytes + st.fileSize > limitBytes) break;
-      const bankName = TARGET_BANKS_DEFAULT[bankIdx] || 'User 1';
-      const arr = nextSlots[bankName];
+      let targetBank = mapSourceBankToTarget(st.bankName);
+      if (!nextSlots[targetBank]) {
+        nextSlots[targetBank] = Array(48).fill(null);
+      }
+      // Advance bankIdx only when falling back; preserve original bank structure first
+      if (!targetBank) {
+        while (bankIdx < TARGET_BANKS_DEFAULT.length && nextSlots[TARGET_BANKS_DEFAULT[bankIdx]].every(x => x !== null)) {
+          bankIdx++;
+        }
+        targetBank = TARGET_BANKS_DEFAULT[bankIdx] || 'User 1';
+      }
+      const arr = nextSlots[targetBank];
+      const b = resolveStyleBundle(st, sourceSet);
+      const magicStyle: StyleFileEntry = {
+        ...st,
+        id: `${st.id}_magic_${added}`,
+        bankName: targetBank,
+        bundledSummary: {
+          kbsNames: b.kbs.map(k => k.name),
+          pcgNames: b.pcg.map(p => p.fileName),
+          sampleNames: b.samples.map(s => s.fileName),
+          samplesBytes: b.samplesBytes,
+          settingsText: b.settingsText,
+        },
+      };
       const emptyIdx = arr.findIndex(x => x === null);
       if (emptyIdx >= 0) {
-        const b = resolveStyleBundle(st, sourceSet);
-        arr[emptyIdx] = {
-          ...st,
-          id: `${st.id}_magic_${added}`,
-          bankName,
-          bundledSummary: {
-            kbsNames: b.kbs.map(k => k.name),
-            pcgNames: b.pcg.map(p => p.fileName),
-            sampleNames: b.samples.map(s => s.fileName),
-            samplesBytes: b.samplesBytes,
-            settingsText: b.settingsText,
-          },
-        };
-        if (optAutoCopySounds) {
-          b.kbs.forEach(k => magicKbs.set(k.id, k));
-          b.pcg.forEach(p => magicPcg.set(p.fileName.toLowerCase(), p));
-          b.samples.forEach(s => magicSamples.set(s.fileName.toLowerCase(), s));
-        }
-        runningBytes += st.fileSize;
-        added++;
+        arr[emptyIdx] = magicStyle;
       } else {
-        bankIdx++;
-        if (bankIdx >= TARGET_BANKS_DEFAULT.length) break;
+        arr.push(magicStyle);
       }
+      if (optAutoCopySounds) {
+        b.kbs.forEach(k => magicKbs.set((k.relativePath || k.fileName).toLowerCase(), k));
+        b.pcg.forEach(p => magicPcg.set((p.relativePath || p.fileName).toLowerCase(), p));
+        b.samples.forEach(s => magicSamples.set((s.relativePath || s.fileName).toLowerCase(), s));
+        b.pads.forEach(pad => magicPads.set((pad.relativePath || pad.fileName).toLowerCase(), pad));
+      }
+      runningBytes += st.fileSize;
+      added++;
     }
 
     setTargetSlotsByBank(nextSlots);
@@ -1474,19 +1662,36 @@ export default function App() {
       if (magicKbs.size > 0) transferKbsIntoTarget(Array.from(magicKbs.values()));
       if (magicPcg.size > 0) {
         setTargetPcgSounds(prev => {
-          const map = new Map(prev.map(x => [x.fileName.toLowerCase(), x]));
+          const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
           magicPcg.forEach((v, k) => { if (!map.has(k)) map.set(k, { ...v, isTransferred: true }); });
           return Array.from(map.values());
         });
       }
       if (magicSamples.size > 0) {
         setTargetSamples(prev => {
-          const map = new Map(prev.map(x => [x.fileName.toLowerCase(), x]));
+          const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
           magicSamples.forEach((v, k) => {
-            if (!map.has(k) && (runningBytes + v.fileSize <= limitBytes)) {
+            if (!map.has(k)) {
               runningBytes += v.fileSize;
               map.set(k, { ...v, isTransferred: true });
             }
+          });
+          return Array.from(map.values());
+        });
+      }
+      if (magicPads.size > 0) {
+        setTargetPads(prev => {
+          const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+          magicPads.forEach((v, k) => { if (!map.has(k)) map.set(k, { ...v, isTransferred: true }); });
+          return Array.from(map.values());
+        });
+      }
+      if ((sourceSet.extraFiles || []).length > 0) {
+        setTargetExtraFiles(prev => {
+          const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+          (sourceSet.extraFiles || []).forEach(e => {
+            const key = (e.relativePath || e.fileName).toLowerCase();
+            if (!map.has(key)) map.set(key, { ...e });
           });
           return Array.from(map.values());
         });
@@ -1611,21 +1816,75 @@ export default function App() {
     }
   };
 
-  // Export New SET as .ZIP (Real .STY + Keyboard Set + PCG + Sample buffers + report.json + mapping.txt)
-  const handleExportZip = async () => {
-    const stylesToExport = targetAllTransferredStyles.length > 0
+  // Collect & verify ALL files for Export (.ZIP or Real .SET Folder)
+  const collectExportPackage = (scopeOverride?: 'auto' | 'source' | 'target') => {
+    const hasTargetState =
+      Boolean(targetSet) ||
+      targetAllTransferredStyles.length > 0 ||
+      targetPerformances.length > 0 ||
+      targetPcgSounds.length > 0 ||
+      targetSamples.length > 0 ||
+      targetPads.length > 0 ||
+      targetExtraFiles.length > 0;
+
+    const requestedScope = scopeOverride ?? exportTargetScope;
+    const useTarget = requestedScope === 'target'
+      ? true
+      : requestedScope === 'source'
+        ? false
+        : hasTargetState;
+
+    const stylesToExport = useTarget
       ? targetAllTransferredStyles
-      : (sourceSet?.styles.map((st, idx) => ({ bank: st.bankName, slotIdx: idx, style: st })) || []);
+      : (sourceSet?.styles.map((st, idx) => ({ bank: st.bankName || 'USER01', slotIdx: idx, style: st })) || []);
 
-    const hasOtherAssets = targetPerformances.length > 0 || targetPcgSounds.length > 0 || targetSamples.length > 0;
-    if (stylesToExport.length === 0 && !hasOtherAssets) {
-      notify('error', 'Нема ставки за извоз. Вчитајте сет и префрлете ритми, Keyboard Set-ови, PCG или семплови во SET 2.');
-      return;
-    }
+    const performancesToExport = useTarget
+      ? targetPerformances
+      : (sourceSet?.performances || []);
 
-    const zip = new JSZip();
+    const pcgToExport = useTarget
+      ? targetPcgSounds
+      : (sourceSet?.sounds.filter(s => s.type === 'PCG Sound Bank') || []);
 
-    // Ensure all official Korg Pa5X set folders are always created in the exported ZIP
+    const samplesToExport = useTarget
+      ? targetSamples
+      : (sourceSet?.sounds.filter(s => s.type !== 'PCG Sound Bank') || []);
+
+    const padsToExport = useTarget
+      ? targetPads
+      : (sourceSet?.pads || []);
+
+    const extraToExport = useTarget
+      ? targetExtraFiles
+      : (sourceSet?.extraFiles || []);
+
+    const zipEntries: ZipInputEntry[] = [];
+    const usedPaths = new Set<string>();
+    let verifiedPayloadBytes = 0;
+    const truncatedWarnings: string[] = [];
+
+    const addUniqueZipFile = (rawPath: string, data: Blob | ArrayBuffer, expectedBytes: number) => {
+      const cleanPath = rawPath.replace(/^\/+/, '').replace(/\\/g, '/');
+      let finalPath = cleanPath;
+      if (usedPaths.has(finalPath.toLowerCase())) {
+        const dotIdx = cleanPath.lastIndexOf('.');
+        const base = dotIdx > 0 ? cleanPath.slice(0, dotIdx) : cleanPath;
+        const ext = dotIdx > 0 ? cleanPath.slice(dotIdx) : '';
+        let counter = 2;
+        while (usedPaths.has(`${base}_${counter}${ext}`.toLowerCase())) {
+          counter++;
+        }
+        finalPath = `${base}_${counter}${ext}`;
+      }
+      usedPaths.add(finalPath.toLowerCase());
+      const sizeBytes = data instanceof Blob ? data.size : data.byteLength;
+      if (expectedBytes > sizeBytes) {
+        truncatedWarnings.push(`${finalPath} (${sizeBytes} / ${expectedBytes})`);
+      }
+      verifiedPayloadBytes += sizeBytes;
+      zipEntries.push({ path: finalPath, data });
+    };
+
     const pa5xFolders = [
       'CHORDSEQUENCE',
       'GUITARPRESET',
@@ -1643,40 +1902,68 @@ export default function App() {
       'STYLE',
       'VOICEPRESET'
     ];
-    pa5xFolders.forEach(folderName => zip.folder(folderName));
-
-    const styleRoot = zip.folder('STYLE');
-
-    stylesToExport.forEach(({ bank, slotIdx, style }) => {
-      const bankFolder = styleRoot?.folder(bank.replace(/\s+/g, '_').toUpperCase());
-      const outName = style.fileName || `${slotIdx + 1}_${style.name}.STY`;
-      bankFolder?.file(outName, style.buffer);
+    pa5xFolders.forEach(folderName => {
+      zipEntries.push({ path: `${folderName}/`, isDirectory: true });
     });
 
-    if (targetPerformances.length > 0) {
-      const kbsRoot = zip.folder(targetModel === 'Pa5X' ? 'KEYBOARDSET' : 'PERFORM');
-      targetPerformances.forEach(perf => {
-        const bankFolder = kbsRoot?.folder((perf.bankName || 'USER01').replace(/\s+/g, '_').toUpperCase());
-        bankFolder?.file(perf.fileName, perf.buffer);
-      });
-    }
+    const formatKorgBankFolder = (rawBank: string) => {
+      const uMatch = (rawBank || '').match(/^User\s*0?(\d+)$/i);
+      if (uMatch) return `USER${uMatch[1].padStart(2, '0')}`;
+      return (rawBank || 'USER01').replace(/\s+/g, '_').toUpperCase();
+    };
 
-    if (targetPcgSounds.length > 0) {
-      const soundRoot = zip.folder('SOUND');
-      targetPcgSounds.forEach(pcg => {
-        soundRoot?.file(pcg.fileName, pcg.buffer);
-      });
-    } else if (optAutoCopySounds && sourceSet && sourceSet.sounds.length > 0) {
-      const soundManifest = sourceSet.sounds.map(s => `${s.fileName} (${s.type}, ${(s.fileSize / 1024).toFixed(1)} KB)`).join('\n');
-      zip.folder('SOUND')?.file('linked_sounds_manifest.txt', soundManifest);
-    }
+    stylesToExport.forEach(({ bank, slotIdx, style }) => {
+      const bankFolderName = formatKorgBankFolder(bank);
+      const safeBaseName = (style.name || `Style_${slotIdx + 1}`).replace(/[\\/:*?"<>|]/g, '_');
+      const extMatch = (style.fileName || '').match(/(\.[^.]+)$/);
+      const ext = extMatch ? extMatch[1] : '.STY';
+      const outName = style.isBankSubStyle
+        ? `${safeBaseName}${ext}`
+        : (style.fileName || `${slotIdx + 1}_${safeBaseName}${ext}`);
+      const outPath =
+        !style.isBankSubStyle &&
+        style.relativePath &&
+        /^STYLES?\//i.test(style.relativePath) &&
+        mapSourceBankToTarget(style.bankName) === bank
+          ? style.relativePath
+          : `STYLE/${bankFolderName}/${outName}`;
+      addUniqueZipFile(outPath, style.fileRef ?? style.buffer, style.fileSize);
+    });
 
-    if (targetSamples.length > 0) {
-      const pcmRoot = zip.folder('PCM');
-      targetSamples.forEach(smp => {
-        pcmRoot?.file(smp.fileName, smp.buffer);
-      });
-    }
+    performancesToExport.forEach(perf => {
+      const defaultRoot = targetModel === 'Pa5X' ? 'KEYBOARDSET' : 'PERFORM';
+      const bankFolderName = formatKorgBankFolder(perf.bankName || 'USER01');
+      const outPath = perf.relativePath && /^(KEYBOARDSET|PERFORM|PERFORMANCE)\//i.test(perf.relativePath)
+        ? perf.relativePath
+        : `${defaultRoot}/${bankFolderName}/${perf.fileName}`;
+      addUniqueZipFile(outPath, perf.fileRef ?? perf.buffer, perf.fileSize);
+    });
+
+    pcgToExport.forEach(pcg => {
+      const outPath = pcg.relativePath && /^SOUND\//i.test(pcg.relativePath)
+        ? pcg.relativePath
+        : `SOUND/${pcg.fileName}`;
+      addUniqueZipFile(outPath, pcg.fileRef ?? pcg.buffer, pcg.fileSize);
+    });
+
+    samplesToExport.forEach(smp => {
+      const outPath = smp.relativePath && /^(PCM|MULTISMP|USERPCM|RAM)\//i.test(smp.relativePath)
+        ? smp.relativePath
+        : (smp.fileName.toUpperCase().endsWith('.KMP') ? `MULTISMP/${smp.fileName}` : `PCM/${smp.fileName}`);
+      addUniqueZipFile(outPath, smp.fileRef ?? smp.buffer, smp.fileSize);
+    });
+
+    padsToExport.forEach(pad => {
+      const outPath = pad.relativePath && /^PAD\//i.test(pad.relativePath)
+        ? pad.relativePath
+        : `PAD/${pad.fileName}`;
+      addUniqueZipFile(outPath, pad.fileRef ?? pad.buffer, pad.fileSize);
+    });
+
+    extraToExport.forEach(extra => {
+      const outPath = extra.relativePath || extra.fileName;
+      addUniqueZipFile(outPath, extra.fileRef ?? extra.buffer, extra.fileSize);
+    });
 
     const mappingEntries = SOUND_MAPPING_DICTIONARY.map(item => {
       const defTarget = item.targetByModel[targetModel] || { name: 'General Standard Sound', status: 'yellow' as const };
@@ -1689,14 +1976,25 @@ export default function App() {
       };
     });
 
+    const totalExportBytes =
+      stylesToExport.reduce((a, e) => a + e.style.fileSize, 0) +
+      performancesToExport.reduce((a, e) => a + e.fileSize, 0) +
+      pcgToExport.reduce((a, e) => a + e.fileSize, 0) +
+      samplesToExport.reduce((a, e) => a + e.fileSize, 0) +
+      padsToExport.reduce((a, e) => a + e.fileSize, 0) +
+      extraToExport.reduce((a, e) => a + e.fileSize, 0);
+
     const reportObj = {
       app: 'COCESKI PA SET CONVERTER (GA Studio v3)',
       exportedAt: new Date().toISOString(),
       setName: exportName,
+      exportOrigin: useTarget ? 'SET 2' : 'SET 1',
       sourceModel,
       targetModel,
       targetRamLimitMb: currentTargetRamLimitMb,
-      estimatedRamUsedMb: Number(targetRamUsedMb.toFixed(2)),
+      estimatedRamUsedMb: Number((verifiedPayloadBytes / (1024 * 1024)).toFixed(2)),
+      expectedBytes: totalExportBytes,
+      actualPayloadBytes: verifiedPayloadBytes,
       options: {
         keepTempo: optKeepTempo,
         translateSounds: optTranslateSounds,
@@ -1706,9 +2004,11 @@ export default function App() {
         autoCopyLinkedSounds: optAutoCopySounds,
       },
       exportedStylesCount: stylesToExport.length,
-      exportedKeyboardSetsCount: targetPerformances.length,
-      exportedPcgCount: targetPcgSounds.length,
-      exportedSamplesCount: targetSamples.length,
+      exportedKeyboardSetsCount: performancesToExport.length,
+      exportedPcgCount: pcgToExport.length,
+      exportedSamplesCount: samplesToExport.length,
+      exportedPadsCount: padsToExport.length,
+      exportedExtraFilesCount: extraToExport.length,
       styles: stylesToExport.map(e => ({
         targetBank: e.bank,
         slot: e.slotIdx + 1,
@@ -1723,16 +2023,17 @@ export default function App() {
     };
 
     if (exportMode === 'zip+json') {
-      zip.file('report.json', JSON.stringify(reportObj, null, 2));
+      zipEntries.push({ path: 'report.json', data: JSON.stringify(reportObj, null, 2) });
     }
 
     const mappingTxt = [
       'COCESKI PA SET CONVERTER - CONVERSION & MAPPING LOG',
       '===================================================',
       `Set Name: ${exportName}`,
+      `Origin: ${useTarget ? 'SET 2' : 'SET 1'}`,
       `Source Model: ${sourceModel} -> Target Model: ${targetModel}`,
       `Date: ${new Date().toLocaleString()}`,
-      `Exported Styles: ${stylesToExport.length} | Keyboard Sets: ${targetPerformances.length} | PCG: ${targetPcgSounds.length} | Samples: ${targetSamples.length}`,
+      `Exported Styles: ${stylesToExport.length} | Keyboard Sets: ${performancesToExport.length} | PCG: ${pcgToExport.length} | Samples: ${samplesToExport.length} | Pads: ${padsToExport.length} | Extra: ${extraToExport.length} | Total: ${(verifiedPayloadBytes / (1024 * 1024)).toFixed(1)} MB`,
       '',
       'SOUND MAPPING TABLE:',
       ...mappingEntries.map(m => `  [${m.status}] #${m.programNum} ${m.sourceSound} -> ${m.targetSound}`),
@@ -1744,18 +2045,163 @@ export default function App() {
       ...conversionLogs,
     ].join('\n');
 
-    zip.file('mapping.txt', mappingTxt);
+    zipEntries.push({ path: 'mapping.txt', data: mappingTxt });
 
-    const blob = await zip.generateAsync({ type: 'blob' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${exportName || 'Converted_Set'}.zip`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    notify('success', `Извезен "${exportName}.zip" (${stylesToExport.length} ритми, ${targetPerformances.length} KBS, ${targetPcgSounds.length} PCG, ${targetSamples.length} семплови).`);
+    return {
+      useTarget,
+      isEmpty:
+        stylesToExport.length === 0 &&
+        performancesToExport.length === 0 &&
+        pcgToExport.length === 0 &&
+        samplesToExport.length === 0 &&
+        padsToExport.length === 0 &&
+        extraToExport.length === 0,
+      zipEntries,
+      verifiedPayloadBytes,
+      totalExportBytes,
+      truncatedWarnings,
+      counts: {
+        styles: stylesToExport.length,
+        kbs: performancesToExport.length,
+        pcg: pcgToExport.length,
+        samples: samplesToExport.length,
+        pads: padsToExport.length,
+        extra: extraToExport.length,
+      },
+    };
+  };
+
+  // Export New SET as .ZIP (uses showSaveFilePicker direct disk streaming when available, or non-expiring Blob download)
+  const handleExportZip = async (scopeOverride?: 'auto' | 'source' | 'target') => {
+    const pkg = collectExportPackage(scopeOverride);
+    if (pkg.isEmpty) {
+      notify('error', 'Нема ставки за извоз. Вчитајте сет или префрлете ритми, Keyboard Set-ови, PCG или семплови во SET 2.');
+      return;
+    }
+    if (pkg.truncatedWarnings.length > 0) {
+      addLog(`Внимание: ${pkg.truncatedWarnings.length} фајлови без целосен Blob референтен запис: ${pkg.truncatedWarnings.slice(0, 3).join(', ')}`);
+    }
+
+    const fileBaseName = (exportName || 'Converted_Set').replace(/[\\/:*?"<>|]/g, '_').trim() || 'Converted_Set';
+    const expectedMb = (pkg.verifiedPayloadBytes / (1024 * 1024)).toFixed(1);
+
+    try {
+      setLoadingProgress({
+        percent: 2,
+        processed: 0,
+        total: 100,
+        currentFile: `${fileBaseName}.zip`,
+        phase: `Подготовка на .ZIP (${pkg.useTarget ? 'SET 2' : 'SET 1'} · ${expectedMb} MB)...`,
+      });
+      await new Promise(r => setTimeout(r, 0));
+
+      // Try File System Access save picker first (zero Blob URL size limits on 600MB-2GB+ files)
+      if (typeof (window as any).showSaveFilePicker === 'function') {
+        try {
+          const handle = await (window as any).showSaveFilePicker({
+            suggestedName: `${fileBaseName}.zip`,
+            types: [{ description: 'Korg SET ZIP Archive', accept: { 'application/zip': ['.zip'] } }],
+          });
+          const writable = await handle.createWritable();
+          const res = await writeStreamingZipToStream(pkg.zipEntries, writable, prog => {
+            setLoadingProgress({
+              percent: prog.percent,
+              processed: prog.percent,
+              total: 100,
+              currentFile: prog.currentFile || `${fileBaseName}.zip`,
+              phase: `Директно запишување .ZIP (${expectedMb} MB)...`,
+            });
+          });
+          notify(
+            'success',
+            `Извезен "${fileBaseName}.zip" (${(res.totalBytesWritten / (1024 * 1024)).toFixed(1)} MB · ${pkg.counts.styles} ритми, ${pkg.counts.kbs} KBS, ${pkg.counts.pcg} PCG, ${pkg.counts.samples} семплови, ${pkg.counts.pads} PAD, ${pkg.counts.extra} додатни).`
+          );
+          return;
+        } catch (pickerErr: any) {
+          if (pickerErr?.name === 'AbortError') {
+            notify('info', 'Извозот во .ZIP е откажан.');
+            return;
+          }
+          // SecurityError (iframe) or unsupported -> seamlessly fall through to Blob download
+        }
+      }
+
+      const { blob } = await buildStreamingZipBlob(pkg.zipEntries, prog => {
+        setLoadingProgress({
+          percent: prog.percent,
+          processed: prog.percent,
+          total: 100,
+          currentFile: prog.currentFile || `${fileBaseName}.zip`,
+          phase: `Пакување на .ZIP сет (${expectedMb} MB)...`,
+        });
+      });
+
+      if (lastExportBlobUrlRef.current) {
+        URL.revokeObjectURL(lastExportBlobUrlRef.current);
+      }
+      const url = URL.createObjectURL(blob);
+      lastExportBlobUrlRef.current = url;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${fileBaseName}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      notify(
+        'success',
+        `Извезен "${fileBaseName}.zip" (${(blob.size / (1024 * 1024)).toFixed(1)} MB · ${pkg.counts.styles} ритми, ${pkg.counts.kbs} KBS, ${pkg.counts.pcg} PCG, ${pkg.counts.samples} семплови, ${pkg.counts.pads} PAD, ${pkg.counts.extra} додатни).`
+      );
+    } catch (err: any) {
+      notify('error', `Грешка при извоз на .ZIP: ${err?.message || 'непозната грешка'}`);
+    } finally {
+      setLoadingProgress(null);
+    }
+  };
+
+  // Real Export .SET (writes an unpacked .SET directory directly to disk/USB without ZIP)
+  const handleRealExportSet = async (scopeOverride?: 'auto' | 'source' | 'target') => {
+    const pkg = collectExportPackage(scopeOverride);
+    if (pkg.isEmpty) {
+      notify('error', 'Нема ставки за Real Export .SET. Вчитајте сет или префрлете ставки во SET 2.');
+      return;
+    }
+
+    const expectedMb = (pkg.verifiedPayloadBytes / (1024 * 1024)).toFixed(1);
+    try {
+      setLoadingProgress({
+        percent: 2,
+        processed: 0,
+        total: 100,
+        currentFile: `${exportName || 'Converted_Korg_Set'}.SET`,
+        phase: `Подготовка за Real Export .SET (${pkg.useTarget ? 'SET 2' : 'SET 1'} · ${expectedMb} MB)...`,
+      });
+      await new Promise(r => setTimeout(r, 0));
+
+      const res = await exportRealSetToDisk(pkg.zipEntries, exportName || 'Converted_Korg_Set', prog => {
+        setLoadingProgress({
+          percent: prog.percent,
+          processed: prog.filesWritten,
+          total: Math.max(1, prog.totalFiles),
+          currentFile: prog.currentFile,
+          phase: `Запишување реален .SET на диск (${(prog.writtenBytes / (1024 * 1024)).toFixed(1)} / ${expectedMb} MB)...`,
+        });
+      });
+
+      if (res.status === 'ok') {
+        notify(
+          'success',
+          `Real Export завршен! Креиран "${res.folderName}" (${(res.writtenBytes / (1024 * 1024)).toFixed(1)} MB · ${res.filesWritten} фајлови · подготвено директно за Korg Pa).`
+        );
+      } else if (res.status === 'aborted') {
+        notify('info', 'Изборот на папка за Real Export .SET е откажан.');
+      } else {
+        notify('info', res.message || 'Користете го .ZIP извозот или отворете во нов таб / Desktop EXE.');
+      }
+    } catch (err: any) {
+      notify('error', `Грешка при Real Export .SET: ${err?.message || 'непозната грешка'}`);
+    } finally {
+      setLoadingProgress(null);
+    }
   };
 
   // Source Banks list (discovered banks + custom banks, naturally sorted)
@@ -2442,7 +2888,7 @@ export default function App() {
                   </div>
                 </div>
                 <div
-                  onClick={handleExportZip}
+                  onClick={() => handleExportZip()}
                   className="bg-[#102036] border border-[#1f395c] hover:border-[#0ea5e9]/60 rounded-xl p-3 flex items-center gap-3 text-xs cursor-pointer"
                 >
                   <span className="w-5 h-5 rounded-full bg-[#1f395c] text-slate-300 font-bold flex items-center justify-center shrink-0">3</span>
@@ -2900,10 +3346,19 @@ export default function App() {
                     onClick={handleTransferAllVisible}
                     disabled={!sourceSet || filteredSourceStyles.length === 0}
                     className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] disabled:opacity-40 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
-                    title={t.transferAll}
+                    title={selectedSourceBank === 'ALL' ? 'Пренеси го целиот сет 100% (сите банки, семплови, PCG, KBS и PAD)' : t.transferAll}
                   >
                     <ChevronsRight className="w-4 h-4 text-[#0ea5e9]" />
                     <span className="hidden xl:inline text-[10px]">Сите</span>
+                  </button>
+                  <button
+                    onClick={handleReplicateFullSet}
+                    disabled={!sourceSet}
+                    className="w-full lg:w-28 py-2 px-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 disabled:opacity-40 text-emerald-300 font-bold text-[10px] flex items-center justify-center gap-1"
+                    title="Пресликај 100% цел сет (сите фајлови, семплови, PCG, KBS, PAD, SONGBOOK, GLOBAL)"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden xl:inline">Цел сет 100%</span>
                   </button>
                   <div className="h-[1px] w-12 bg-[#1f395c] my-1 hidden lg:block"></div>
                   <button
@@ -3886,15 +4341,29 @@ export default function App() {
 
             {/* BOTTOM EXPORT BAR */}
             <div className="bg-[#0a1728] border-t border-[#1f395c] px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 shrink-0 mt-auto">
-              <div className="flex items-center gap-4 flex-wrap">
+              <div className="flex items-center gap-3 flex-wrap">
                 <div className="flex flex-col gap-1">
                   <span className="text-[10px] font-mono text-slate-500 uppercase">{t.newSetName}</span>
                   <input
                     type="text"
                     value={exportName}
                     onChange={e => setExportName(e.target.value)}
-                    className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-xs text-white font-bold w-60"
+                    className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-xs text-white font-bold w-56"
                   />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[10px] font-mono text-slate-500 uppercase">ИЗВОР ЗА ИЗВОЗ</span>
+                  <select
+                    value={exportTargetScope}
+                    onChange={e => setExportTargetScope(e.target.value as any)}
+                    className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-xs text-white font-semibold"
+                  >
+                    <option value="auto">
+                      Автоматски ({(Boolean(targetSet) || targetAllTransferredStyles.length > 0 || targetSamples.length > 0) ? `SET 2 · ${targetRamUsedMb.toFixed(1)} MB` : `SET 1 · ${sourceSizeMb.toFixed(1)} MB`})
+                    </option>
+                    <option value="target">SET 2 (Десно · {targetRamUsedMb.toFixed(1)} MB)</option>
+                    <option value="source">SET 1 (Лево · {sourceSizeMb.toFixed(1)} MB)</option>
+                  </select>
                 </div>
                 <div className="flex flex-col gap-1">
                   <span className="text-[10px] font-mono text-slate-500 uppercase">{t.whereSave}</span>
@@ -3907,14 +4376,33 @@ export default function App() {
                     <option value="zip">Preuzimanja (ZIP + mapping.txt)</option>
                   </select>
                 </div>
+                {sourceSet && targetRamUsedMb > 0 && exportTargetScope !== 'source' && targetRamUsedMb < sourceSizeMb * 0.8 && (
+                  <button
+                    onClick={handleReplicateFullSet}
+                    className="mt-4 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 text-[11px] font-bold flex items-center gap-1.5"
+                    title="SET 2 има помалку MB од SET 1 — кликнете за да го пресликате целиот SET 1 100%"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    SET 2 е {targetRamUsedMb.toFixed(0)} MB (SET 1: {sourceSizeMb.toFixed(0)} MB) · Пресликај 100%
+                  </button>
+                )}
               </div>
 
-              <button
-                onClick={handleExportZip}
-                className="px-6 py-3 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-black text-xs rounded-xl shadow-lg shadow-[#0ea5e9]/30 flex items-center gap-2"
-              >
-                <Download className="w-4 h-4" /> {t.exportBtn}
-              </button>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <button
+                  onClick={() => handleRealExportSet()}
+                  className="px-5 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl shadow-lg shadow-emerald-600/25 flex items-center gap-2"
+                  title="Директен запис на отпакувана .SET папка на PC или USB стик (без ZIP)"
+                >
+                  <Folder className="w-4 h-4" /> Real Export .SET (Папка)
+                </button>
+                <button
+                  onClick={() => handleExportZip()}
+                  className="px-6 py-3 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-black text-xs rounded-xl shadow-lg shadow-[#0ea5e9]/30 flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" /> {t.exportBtn}
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -4563,10 +5051,17 @@ export default function App() {
                   </div>
 
                   <button
-                    onClick={handleExportZip}
+                    onClick={() => handleRealExportSet('source')}
+                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl shadow-lg flex items-center justify-center gap-2"
+                    title="Директен запис на реална .SET папка на диск/USB"
+                  >
+                    <Folder className="w-4 h-4" /> Real Export .SET ({sourceSizeMb.toFixed(1)} MB)
+                  </button>
+                  <button
+                    onClick={() => handleExportZip('source')}
                     className="flex-1 min-w-[220px] py-2.5 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-black text-xs rounded-xl shadow-lg flex items-center justify-center gap-2"
                   >
-                    <Download className="w-4 h-4" /> {t.saveNewSet}
+                    <Download className="w-4 h-4" /> {t.saveNewSet} ({sourceSizeMb.toFixed(1)} MB)
                   </button>
                 </div>
               </>
@@ -4634,7 +5129,7 @@ export default function App() {
           <GaNivelatorView
             sourceSet={sourceSet}
             onUpdateStyleMeta={handleUpdateStyleMeta}
-            onExportZip={handleExportZip}
+            onExportZip={() => handleExportZip('source')}
             notify={notify}
           />
         )}

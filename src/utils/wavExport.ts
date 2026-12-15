@@ -11,7 +11,7 @@ export interface SampleMetadata {
   dataOffset: number;
 }
 
-export function inspectPcmSample(buffer: ArrayBuffer): SampleMetadata {
+export function inspectPcmSample(buffer: ArrayBuffer, actualFileSize?: number): SampleMetadata {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   let sampleRate = 44100;
@@ -45,7 +45,8 @@ export function inspectPcmSample(buffer: ArrayBuffer): SampleMetadata {
     }
   }
 
-  const pcmBytes = Math.max(0, buffer.byteLength - dataOffset);
+  const totalLen = actualFileSize ?? buffer.byteLength;
+  const pcmBytes = Math.max(0, totalLen - dataOffset);
   const bytesPerSec = sampleRate * channels * (bitDepth / 8);
   const durationSec = bytesPerSec > 0 ? pcmBytes / bytesPerSec : 0;
 

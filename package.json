@@ -4,7 +4,7 @@
   "version": "3.0.0",
   "description": "Professional Korg Pa SET Converter & Manager",
   "author": "COCESKI",
-  "main": "electron.js",
+  "main": "electron-main.cjs",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
@@ -34,7 +34,7 @@
     },
     "files": [
       "dist/**/*",
-      "electron.js",
+      "electron-main.cjs",
       "package.json"
     ]
   },
