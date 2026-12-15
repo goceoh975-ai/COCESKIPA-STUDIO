@@ -10,17 +10,17 @@ import {
   Check, ChevronRight, ChevronLeft, ChevronDown, X, Eye, Globe, HelpCircle,
   Plus, Trash2, Settings, Database, ArrowRight, ArrowLeft,
   ChevronsRight, ChevronsLeft, Copy, Wrench, Home, Edit3, Cloud,
-  Undo2, Redo2, History, Info, Play, Square, Volume2, ExternalLink
+  Undo2, Redo2, History, Info, Play, Square, Volume2
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { buildStreamingZipBlob, writeStreamingZipToStream, ZipInputEntry } from './utils/zipBuilder';
 import { exportRealSetToDisk } from './utils/realSetExport';
 import {
   ParsedSetData, StyleFileEntry, PerformanceFileEntry, SoundFileEntry, PadFileEntry, ExtraFileEntry, LoadProgressInfo,
-  parseZipFile, parseDirectoryFiles, parseSetFiles, resolveStyleBundle
+  parseZipFile, parseDirectoryFiles, parseSetFiles, resolveStyleBundle, normalizeBankName
 } from './utils/paParser';
 import {
-  audioEngine, FullStyleAuditionMeta, AudioOutputDeviceInfo, AudioSettingsState, DEFAULT_AUDIO_SETTINGS
+  audioEngine, FullStyleAuditionMeta, DEFAULT_AUDIO_SETTINGS
 } from './utils/audioEngine';
 import {
   KORG_MODELS, TARGET_BANKS_DEFAULT, SOUND_MAPPING_DICTIONARY,
@@ -229,6 +229,7 @@ export default function App() {
   const [optOverwrite, setOptOverwrite] = useState(false);
   const [optKeepOriginalNames, setOptKeepOriginalNames] = useState(true);
   const [optAutoCopySounds, setOptAutoCopySounds] = useState(true);
+  const [optPreserveOriginalBanks, setOptPreserveOriginalBanks] = useState(true);
 
   // Sound Mapping Overrides
   const [soundMappingOverrides, setSoundMappingOverrides] = useState<{ [soundId: string]: string }>({});
@@ -236,7 +237,6 @@ export default function App() {
   // Global UI state
   const [globalSearch, setGlobalSearch] = useState('');
   const [exportName, setExportName] = useState('Converted_Korg_Set');
-  const [exportMode, setExportMode] = useState<'zip' | 'zip+json'>('zip+json');
   const [exportTargetScope, setExportTargetScope] = useState<'auto' | 'target' | 'source'>('auto');
   const [draggedStyle, setDraggedStyle] = useState<StyleFileEntry | null>(null);
   const [inspectStyle, setInspectStyle] = useState<StyleFileEntry | null>(null);
@@ -263,26 +263,6 @@ export default function App() {
   });
   const [playingSampleId, setPlayingSampleId] = useState<string | null>(null);
 
-  // Sound Settings & Audio Driver (Output Device) state
-  const [showSoundSettingsModal, setShowSoundSettingsModal] = useState<boolean>(false);
-  const [audioSettings, setAudioSettings] = useState<AudioSettingsState>(() => {
-    try {
-      const saved = localStorage.getItem('coceski_audio_settings_v1');
-      return saved ? { ...DEFAULT_AUDIO_SETTINGS, ...JSON.parse(saved) } : { ...DEFAULT_AUDIO_SETTINGS };
-    } catch {
-      return { ...DEFAULT_AUDIO_SETTINGS };
-    }
-  });
-  const [audioDevices, setAudioDevices] = useState<AudioOutputDeviceInfo[]>([]);
-  const [audioSinkSupported, setAudioSinkSupported] = useState<boolean>(true);
-  const [audioNeedsPermission, setAudioNeedsPermission] = useState<boolean>(false);
-  const [audioIsIframe, setAudioIsIframe] = useState<boolean>(false);
-  const [audioNativePickerSupported, setAudioNativePickerSupported] = useState<boolean>(false);
-  const [audioNoMicFound, setAudioNoMicFound] = useState<boolean>(false);
-  const [audioPolicyBlocked, setAudioPolicyBlocked] = useState<boolean>(false);
-  const [audioPermissionError, setAudioPermissionError] = useState<string | null>(null);
-  const [audioDiag, setAudioDiag] = useState(() => audioEngine.getEngineDiagnostics());
-
   const [recentSets, setRecentSets] = useState<RecentSetEntry[]>(() => {
     try {
       const saved = localStorage.getItem(RECENT_STORAGE_KEY);
@@ -302,7 +282,7 @@ export default function App() {
   const lastExportBlobUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
-    audioEngine.applyAudioSettings(audioSettings);
+    audioEngine.applyAudioSettings(DEFAULT_AUDIO_SETTINGS);
     audioEngine.setOnStepDetailed((step, spb, channels) => {
       setAuditionStep(step);
       setAuditionStepsPerBar(spb);
@@ -317,102 +297,6 @@ export default function App() {
       }
     };
   }, []);
-
-  const refreshAudioDevices = async (requestLabels: boolean = false) => {
-    const res = await audioEngine.listAudioOutputDevices(requestLabels);
-    setAudioDevices(res.devices);
-    setAudioSinkSupported(res.sinkSupported);
-    setAudioNeedsPermission(res.needsPermission);
-    setAudioIsIframe(res.isIframe);
-    setAudioNativePickerSupported(res.nativePickerSupported);
-    setAudioNoMicFound(res.noMicrophoneFound);
-    setAudioPolicyBlocked(res.policyBlocked);
-    setAudioPermissionError(res.permissionError || null);
-
-    // If PC has no microphone (e.g. desktop with only High Definition Audio Device speakers)
-    // and Chrome supports selectAudioOutput(), automatically open the OS speaker picker!
-    if (requestLabels && (res.noMicrophoneFound || (res.needsPermission && !res.policyBlocked)) && res.nativePickerSupported) {
-      const nativeRes = await audioEngine.pickNativeAudioOutput();
-      if (nativeRes.ok && nativeRes.deviceId) {
-        const updatedList = await audioEngine.listAudioOutputDevices(false);
-        setAudioDevices(updatedList.devices);
-        setAudioNeedsPermission(updatedList.needsPermission);
-        updateAudioSettingsState({
-          deviceId: nativeRes.deviceId,
-          deviceLabel: nativeRes.label || 'High Definition Audio Device',
-        });
-        notify('success', `Пронајден и избран PC драјвер: "${nativeRes.label || nativeRes.deviceId}".`);
-        return;
-      }
-    }
-
-    const currentEngineSettings = audioEngine.getAudioSettings();
-    const defaultEntry = res.devices.find(d => d.deviceId === 'default');
-    setAudioSettings(prev => {
-      if (prev.deviceId !== currentEngineSettings.deviceId) {
-        return { ...prev, deviceId: currentEngineSettings.deviceId, deviceLabel: currentEngineSettings.deviceLabel };
-      }
-      if (prev.deviceId === 'default' && defaultEntry?.label && !defaultEntry.label.startsWith('Системски')) {
-        return { ...prev, deviceLabel: defaultEntry.label };
-      }
-      return prev;
-    });
-    setAudioDiag(audioEngine.getEngineDiagnostics());
-  };
-
-  useEffect(() => {
-    if (!showSoundSettingsModal) return;
-    void refreshAudioDevices(false);
-    const md = navigator.mediaDevices;
-    const onDeviceChange = () => {
-      void refreshAudioDevices(false);
-    };
-    md?.addEventListener?.('devicechange', onDeviceChange);
-    return () => {
-      md?.removeEventListener?.('devicechange', onDeviceChange);
-    };
-  }, [showSoundSettingsModal]);
-
-  const updateAudioSettingsState = (patch: Partial<AudioSettingsState>) => {
-    setAudioSettings(prev => {
-      const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem('coceski_audio_settings_v1', JSON.stringify(next));
-      } catch { /* ignore */ }
-      audioEngine.applyAudioSettings(next);
-      setAudioDiag(audioEngine.getEngineDiagnostics());
-      return next;
-    });
-  };
-
-  const handleSelectAudioDriver = async (deviceId: string) => {
-    const picked = audioDevices.find(d => d.deviceId === deviceId);
-    const label = picked?.label || (deviceId === 'default' ? 'Системски стандарден драјвер (Default)' : deviceId);
-    const res = await audioEngine.setOutputDevice(deviceId, label);
-    const effective = audioEngine.getAudioSettings();
-    updateAudioSettingsState({ deviceId: effective.deviceId, deviceLabel: effective.deviceLabel });
-    setAudioDiag(audioEngine.getEngineDiagnostics());
-    if (res.ok) {
-      notify('success', `Избран аудио драјвер: "${effective.deviceLabel}".`);
-    } else {
-      notify('info', res.message);
-    }
-  };
-
-  const handlePickNativeDriver = async () => {
-    await audioEngine.ensureRunning();
-    const res = await audioEngine.pickNativeAudioOutput();
-    await refreshAudioDevices(false);
-    if (res.ok && res.deviceId) {
-      updateAudioSettingsState({
-        deviceId: res.deviceId,
-        deviceLabel: res.label || 'Избран уред од PC',
-      });
-      notify('success', `Избран PC аудио драјвер: "${res.label || res.deviceId}".`);
-    } else {
-      notify('info', res.message);
-    }
-  };
 
   // Ctrl+K shortcut for global search
   useEffect(() => {
@@ -523,17 +407,16 @@ export default function App() {
     });
 
     data.styles.forEach(st => {
-      let bank = st.bankName || 'User 1';
-      const uMatch = bank.match(/^USER\s*0?(\d+)$/i);
-      if (uMatch) bank = `User ${parseInt(uMatch[1], 10)}`;
+      const bank = mapSourceBankToTarget(st.bankName) || 'User 1';
       if (!slotsMap[bank]) {
         slotsMap[bank] = Array(48).fill(null);
       }
       const emptyIdx = slotsMap[bank].findIndex(x => x === null);
+      const cloned: StyleFileEntry = { ...st, bankName: bank };
       if (emptyIdx >= 0) {
-        slotsMap[bank][emptyIdx] = st;
+        slotsMap[bank][emptyIdx] = cloned;
       } else {
-        slotsMap[bank].push(st);
+        slotsMap[bank].push(cloned);
       }
     });
 
@@ -685,16 +568,20 @@ export default function App() {
         : await parseDirectoryFiles(files, targetModel, info => setLoadingProgress(info));
 
       // Transfer styles along with ALL linked sounds/samples/KBS/pads resolved from the appended set `data`
-      const effectiveBank = selectedTargetBank === 'ALL_TARGET' ? 'User 1' : selectedTargetBank;
+      const fallbackBank = selectedTargetBank === 'ALL_TARGET' ? 'User 1' : selectedTargetBank;
       setTargetSlotsByBank(prev => {
         const next = { ...prev };
-        const bankArr = [...(next[effectiveBank] || Array(48).fill(null))];
         data.styles.forEach((st, idx) => {
+          const destBank = (optPreserveOriginalBanks || selectedTargetBank === 'ALL_TARGET')
+            ? (mapSourceBankToTarget(st.bankName) || fallbackBank)
+            : fallbackBank;
+          if (!next[destBank]) next[destBank] = Array(48).fill(null);
+          const bankArr = [...next[destBank]];
           const b = resolveStyleBundle(st, data);
           const adapted: StyleFileEntry = {
             ...st,
             id: `${st.id}_app_${Date.now()}_${idx}`,
-            bankName: effectiveBank,
+            bankName: destBank,
             bundledSummary: {
               kbsNames: b.kbs.map(k => k.name),
               pcgNames: b.pcg.map(p => p.fileName),
@@ -706,8 +593,8 @@ export default function App() {
           const emptyIdx = bankArr.findIndex(x => x === null);
           if (emptyIdx >= 0) bankArr[emptyIdx] = adapted;
           else bankArr.push(adapted);
+          next[destBank] = bankArr;
         });
-        next[effectiveBank] = bankArr;
         return next;
       });
       if (optAutoCopySounds) {
@@ -746,7 +633,7 @@ export default function App() {
         }
       }
       setActiveView('transfer');
-      notify('success', `Додадени ${data.styles.length} ритми, ${data.performances.length} KBS и ${data.sounds.length} звуци/семплови од "${data.setName}" во ${effectiveBank}.`);
+      notify('success', `Додадени ${data.styles.length} ритми, ${data.performances.length} KBS и ${data.sounds.length} звуци/семплови од "${data.setName}" во SET 2.`);
       await new Promise(r => setTimeout(r, 180));
     } catch (err: any) {
       notify('error', `Грешка при додавање: ${err.message}`);
@@ -857,7 +744,12 @@ export default function App() {
   const isTargetRamExceeded = currentTargetRamLimitMb > 0 && targetRamUsedMb > currentTargetRamLimitMb;
 
   // Transfer styles + ALL linked Samples, PCG Sounds, Keyboard Sets, Pads & Settings directly into SET 2 (GA Studio workflow)
-  const transferStylesIntoTarget = (stylesToMove: StyleFileEntry[], destBank: string, targetSlotIdx?: number) => {
+  const transferStylesIntoTarget = (
+    stylesToMove: StyleFileEntry[],
+    destBank: string,
+    targetSlotIdx?: number,
+    forceSpecificBank: boolean = false
+  ) => {
     if (stylesToMove.length === 0) return;
 
     const bundledKbsMap = new Map<string, PerformanceFileEntry>();
@@ -894,14 +786,22 @@ export default function App() {
     const projectedMb = targetRamUsedMb + addedBytes / (1024 * 1024);
     const ramOverLimit = currentTargetRamLimitMb > 0 && projectedMb > currentTargetRamLimitMb;
 
-    const effectiveDestBank = destBank === 'ALL_TARGET' ? 'User 1' : destBank;
+    const fallbackDestBank = destBank === 'ALL_TARGET' ? 'User 1' : destBank;
+    const preserveSourceBank = targetSlotIdx === undefined && !forceSpecificBank && (optPreserveOriginalBanks || destBank === 'ALL_TARGET');
+    const touchedBanks = new Set<string>();
 
     setTargetSlotsByBank(prev => {
       const next = { ...prev };
-      const bankArr = [...(next[effectiveDestBank] || Array(48).fill(null))];
-      let transferredCount = 0;
 
       stylesToMove.forEach((srcStyle, i) => {
+        const effectiveDestBank = preserveSourceBank
+          ? (mapSourceBankToTarget(srcStyle.bankName) || fallbackDestBank)
+          : fallbackDestBank;
+        touchedBanks.add(effectiveDestBank);
+
+        if (!next[effectiveDestBank]) next[effectiveDestBank] = Array(48).fill(null);
+        const bankArr = [...next[effectiveDestBank]];
+
         const b = perStyleBundles.get(srcStyle.id);
         const adaptedStyle: StyleFileEntry = {
           ...srcStyle,
@@ -926,23 +826,19 @@ export default function App() {
 
         if (targetSlotIdx !== undefined && i === 0) {
           bankArr[targetSlotIdx] = adaptedStyle;
-          transferredCount++;
         } else if (existingIdx >= 0 && optOverwrite) {
           bankArr[existingIdx] = adaptedStyle;
-          transferredCount++;
         } else {
           const emptyIdx = bankArr.findIndex(x => x === null);
           if (emptyIdx >= 0) {
             bankArr[emptyIdx] = adaptedStyle;
-            transferredCount++;
           } else {
             bankArr.push(adaptedStyle);
-            transferredCount++;
           }
         }
+        next[effectiveDestBank] = bankArr;
       });
 
-      next[effectiveDestBank] = bankArr;
       return next;
     });
 
@@ -1015,9 +911,12 @@ export default function App() {
     }
     const extraSuffix = extras.length > 0 ? ` + поврзани (${extras.join(', ')})` : '';
     const ramWarn = ramOverLimit ? ` (Внимание: вкупно ${projectedMb.toFixed(1)} MB надминува ${currentTargetRamLimitMb} MB RAM лимит за ${targetModel})` : '';
+    const bankSummary = preserveSourceBank
+      ? (touchedBanks.size > 1 ? `${touchedBanks.size} оригинални банки (1:1)` : (Array.from(touchedBanks)[0] || fallbackDestBank))
+      : fallbackDestBank;
     notify(
       ramOverLimit ? 'info' : 'success',
-      `Пренесени ${stylesToMove.length} стил(ови) со сите подесувања (Tempo/Tracks/STS)${extraSuffix} во ${effectiveDestBank}!${ramWarn}`
+      `Пренесени ${stylesToMove.length} стил(ови) со сите подесувања (Tempo/Tracks/STS)${extraSuffix} во ${bankSummary}!${ramWarn}`
     );
   };
 
@@ -1026,7 +925,7 @@ export default function App() {
     e.preventDefault();
     e.stopPropagation();
     if (!draggedStyle) return;
-    transferStylesIntoTarget([draggedStyle], selectedTargetBank, slotIdx);
+    transferStylesIntoTarget([draggedStyle], selectedTargetBank, slotIdx, true);
     setDraggedStyle(null);
   };
 
@@ -1060,7 +959,6 @@ export default function App() {
     setAuditionSection(meta.section);
     setAuditionStepsPerBar(meta.stepsPerBar);
     setAuditionPlaying(true);
-    setAudioDiag(audioEngine.getEngineDiagnostics());
 
     notify(
       'info',
@@ -1079,7 +977,6 @@ export default function App() {
     void audioEngine.ensureRunning();
     setPlayingSampleId(entry.id);
     const res = await audioEngine.previewSingleSample(entry);
-    setAudioDiag(audioEngine.getEngineDiagnostics());
     if (!res.ok) {
       notify('error', `Не може да се декодира PCM аудио од "${entry.fileName}" (можеби е заклучен/криптиран формат).`);
       setPlayingSampleId(null);
@@ -1108,13 +1005,6 @@ export default function App() {
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => setShowSoundSettingsModal(true)}
-              className="px-3 py-1 bg-[#102036] hover:bg-[#192e4b] text-slate-200 border border-[#1f395c] rounded-lg font-bold text-[11px] flex items-center gap-1.5"
-              title="Подесување на звук и избор на аудио драјвер"
-            >
-              <Sliders className="w-3 h-3 text-[#0ea5e9]" /> Звук / Драјвер
-            </button>
             {sourceSet && sourceSet.styles.length > 0 && (
               <button
                 onClick={() => handleAuditionStyle(sourceSet.styles[0], 'SET 1')}
@@ -1201,14 +1091,6 @@ export default function App() {
                 <ArrowRight className="w-3.5 h-3.5" /> Префрли комплет во SET 2
               </button>
             )}
-
-            <button
-              onClick={() => setShowSoundSettingsModal(true)}
-              className="px-2.5 py-1.5 rounded-lg bg-[#0a1728] hover:bg-[#192e4b] text-slate-200 border border-[#1f395c] font-bold text-[11px] flex items-center gap-1.5 shrink-0"
-              title={`Аудио драјвер: ${audioSettings.deviceLabel}`}
-            >
-              <Sliders className="w-3.5 h-3.5 text-[#0ea5e9]" /> Драјвер / EQ
-            </button>
 
             <button
               onClick={() => {
@@ -1325,9 +1207,15 @@ export default function App() {
   };
 
   const mapSourceBankToTarget = (rawBank?: string): string => {
-    const bank = rawBank || 'User 1';
-    const uMatch = bank.match(/^USER\s*0?(\d+)$/i);
+    const bank = (rawBank || 'User 1').trim();
+    const uMatch = bank.match(/^USER[\s_-]*0?(\d+)$/i);
     if (uMatch) return `User ${parseInt(uMatch[1], 10)}`;
+    const fMatch = bank.match(/^(?:FAVORIT(?:E)?|FAV)[\s_-]*0?(\d+)$/i);
+    if (fMatch) return `Favorite ${parseInt(fMatch[1], 10)}`;
+    const dMatch = bank.match(/^DIRECT[\s_-]*0?(\d+)$/i);
+    if (dMatch) return `Direct ${parseInt(dMatch[1], 10)}`;
+    const lMatch = bank.match(/^LOCAL[\s_-]*0?(\d+)$/i);
+    if (lMatch) return `Local ${parseInt(lMatch[1], 10)}`;
     return bank;
   };
 
@@ -1721,10 +1609,6 @@ export default function App() {
 5. Стартувајте ја апликацијата локално офлајн со командата:
    npm run dev
    (или отворете ја во прелистувачот на http://localhost:3000)
-
-## Избор на аудио драјвер (High Definition Audio Device / Realtek):
-- Кликнете на „Звук & Драјвер“ во горниот десен агол на апликацијата.
-- Кликнете „Избери од PC“ за директен избор на вашата звучна картичка.
 `;
       zip.file('README_PC.txt', readmeContent);
 
@@ -1907,26 +1791,61 @@ export default function App() {
     });
 
     const formatKorgBankFolder = (rawBank: string) => {
-      const uMatch = (rawBank || '').match(/^User\s*0?(\d+)$/i);
+      const uMatch = (rawBank || '').match(/^User[\s_-]*0?(\d+)$/i);
       if (uMatch) return `USER${uMatch[1].padStart(2, '0')}`;
+      const fMatch = (rawBank || '').match(/^(?:Favorite|Favorit|Fav)[\s_-]*0?(\d+)$/i);
+      if (fMatch) return `FAVORITE${fMatch[1].padStart(2, '0')}`;
+      const dMatch = (rawBank || '').match(/^Direct[\s_-]*0?(\d+)$/i);
+      if (dMatch) return `DIRECT${dMatch[1].padStart(2, '0')}`;
+      const lMatch = (rawBank || '').match(/^Local[\s_-]*0?(\d+)$/i);
+      if (lMatch) return `LOCAL${lMatch[1].padStart(2, '0')}`;
       return (rawBank || 'USER01').replace(/\s+/g, '_').toUpperCase();
     };
 
+    const writtenBankContainers = new Set<string>();
     stylesToExport.forEach(({ bank, slotIdx, style }) => {
       const bankFolderName = formatKorgBankFolder(bank);
       const safeBaseName = (style.name || `Style_${slotIdx + 1}`).replace(/[\\/:*?"<>|]/g, '_');
       const extMatch = (style.fileName || '').match(/(\.[^.]+)$/);
       const ext = extMatch ? extMatch[1] : '.STY';
+
+      // Preserve intact original Korg multi-style bank containers (e.g. STYLE/USER01.STY, STYLE/FAVORITE02.STY) 1:1
+      if (
+        style.isBankSubStyle &&
+        style.bankRelativePath &&
+        (style.bankFileRef || style.bankBuffer) &&
+        mapSourceBankToTarget(style.bankName) === bank
+      ) {
+        const containerKey = style.bankRelativePath.toLowerCase();
+        if (!writtenBankContainers.has(containerKey)) {
+          writtenBankContainers.add(containerKey);
+          const containerSize =
+            style.bankFileSize ??
+            (style.bankFileRef ? style.bankFileRef.size : style.bankBuffer!.byteLength);
+          addUniqueZipFile(
+            style.bankRelativePath,
+            style.bankFileRef ?? style.bankBuffer!,
+            containerSize
+          );
+        }
+        return;
+      }
+
       const outName = style.isBankSubStyle
         ? `${safeBaseName}${ext}`
         : (style.fileName || `${slotIdx + 1}_${safeBaseName}${ext}`);
-      const outPath =
-        !style.isBankSubStyle &&
+      const originalMatchesTargetBank =
         style.relativePath &&
         /^STYLES?\//i.test(style.relativePath) &&
-        mapSourceBankToTarget(style.bankName) === bank
-          ? style.relativePath
-          : `STYLE/${bankFolderName}/${outName}`;
+        mapSourceBankToTarget(style.bankName) === bank &&
+        (() => {
+          const relParts = style.relativePath.replace(/\\/g, '/').split('/').filter(Boolean);
+          const relBankRaw = relParts.length >= 3 ? relParts[1] : (relParts[1] || '');
+          return mapSourceBankToTarget(normalizeBankName(relBankRaw)) === bank;
+        })();
+      const outPath = originalMatchesTargetBank
+        ? style.relativePath!
+        : `STYLE/${bankFolderName}/${outName}`;
       addUniqueZipFile(outPath, style.fileRef ?? style.buffer, style.fileSize);
     });
 
@@ -1965,87 +1884,7 @@ export default function App() {
       addUniqueZipFile(outPath, extra.fileRef ?? extra.buffer, extra.fileSize);
     });
 
-    const mappingEntries = SOUND_MAPPING_DICTIONARY.map(item => {
-      const defTarget = item.targetByModel[targetModel] || { name: 'General Standard Sound', status: 'yellow' as const };
-      const chosenTarget = soundMappingOverrides[item.id] || defTarget.name;
-      return {
-        sourceSound: item.sourceSound,
-        programNum: item.programNum,
-        targetSound: chosenTarget,
-        status: defTarget.status.toUpperCase(),
-      };
-    });
-
-    const totalExportBytes =
-      stylesToExport.reduce((a, e) => a + e.style.fileSize, 0) +
-      performancesToExport.reduce((a, e) => a + e.fileSize, 0) +
-      pcgToExport.reduce((a, e) => a + e.fileSize, 0) +
-      samplesToExport.reduce((a, e) => a + e.fileSize, 0) +
-      padsToExport.reduce((a, e) => a + e.fileSize, 0) +
-      extraToExport.reduce((a, e) => a + e.fileSize, 0);
-
-    const reportObj = {
-      app: 'COCESKI PA SET CONVERTER (GA Studio v3)',
-      exportedAt: new Date().toISOString(),
-      setName: exportName,
-      exportOrigin: useTarget ? 'SET 2' : 'SET 1',
-      sourceModel,
-      targetModel,
-      targetRamLimitMb: currentTargetRamLimitMb,
-      estimatedRamUsedMb: Number((verifiedPayloadBytes / (1024 * 1024)).toFixed(2)),
-      expectedBytes: totalExportBytes,
-      actualPayloadBytes: verifiedPayloadBytes,
-      options: {
-        keepTempo: optKeepTempo,
-        translateSounds: optTranslateSounds,
-        translateDrumKit: optTranslateDrumKit,
-        overwrite: optOverwrite,
-        keepOriginalNames: optKeepOriginalNames,
-        autoCopyLinkedSounds: optAutoCopySounds,
-      },
-      exportedStylesCount: stylesToExport.length,
-      exportedKeyboardSetsCount: performancesToExport.length,
-      exportedPcgCount: pcgToExport.length,
-      exportedSamplesCount: samplesToExport.length,
-      exportedPadsCount: padsToExport.length,
-      exportedExtraFilesCount: extraToExport.length,
-      styles: stylesToExport.map(e => ({
-        targetBank: e.bank,
-        slot: e.slotIdx + 1,
-        name: e.style.name,
-        fileName: e.style.fileName,
-        sizeBytes: e.style.fileSize,
-        tempo: e.style.tempo,
-        timeSignature: e.style.timeSignature,
-        bundledAssets: e.style.bundledSummary || null,
-      })),
-      soundMapping: mappingEntries,
-    };
-
-    if (exportMode === 'zip+json') {
-      zipEntries.push({ path: 'report.json', data: JSON.stringify(reportObj, null, 2) });
-    }
-
-    const mappingTxt = [
-      'COCESKI PA SET CONVERTER - CONVERSION & MAPPING LOG',
-      '===================================================',
-      `Set Name: ${exportName}`,
-      `Origin: ${useTarget ? 'SET 2' : 'SET 1'}`,
-      `Source Model: ${sourceModel} -> Target Model: ${targetModel}`,
-      `Date: ${new Date().toLocaleString()}`,
-      `Exported Styles: ${stylesToExport.length} | Keyboard Sets: ${performancesToExport.length} | PCG: ${pcgToExport.length} | Samples: ${samplesToExport.length} | Pads: ${padsToExport.length} | Extra: ${extraToExport.length} | Total: ${(verifiedPayloadBytes / (1024 * 1024)).toFixed(1)} MB`,
-      '',
-      'SOUND MAPPING TABLE:',
-      ...mappingEntries.map(m => `  [${m.status}] #${m.programNum} ${m.sourceSound} -> ${m.targetSound}`),
-      '',
-      'TRANSFERRED STYLES & BUNDLED ASSETS:',
-      ...stylesToExport.map(e => `  [${e.bank} #${e.slotIdx + 1}] ${e.style.name} (${e.style.fileName}, ${e.style.tempo ?? '?'} BPM, ${e.style.timeSignature ?? '?'})`),
-      '',
-      'ACTIVITY LOG:',
-      ...conversionLogs,
-    ].join('\n');
-
-    zipEntries.push({ path: 'mapping.txt', data: mappingTxt });
+    const totalExportBytes = verifiedPayloadBytes;
 
     return {
       useTarget,
@@ -2531,14 +2370,6 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 text-xs font-medium shrink-0">
-            <button
-              onClick={() => setShowSoundSettingsModal(true)}
-              className="px-3 py-1.5 bg-[#102036] hover:bg-[#192e4b] border border-[#0ea5e9]/40 rounded-lg text-slate-200 hover:text-white flex items-center gap-1.5 whitespace-nowrap"
-              title={`Активен аудио драјвер: ${audioSettings.deviceLabel}`}
-            >
-              <Volume2 className="w-3.5 h-3.5 text-[#0ea5e9]" />
-              <span className="hidden md:inline max-w-[140px] truncate">{audioSettings.deviceId === 'default' ? 'Звук & Драјвер' : audioSettings.deviceLabel}</span>
-            </button>
             <button onClick={() => setShowGuideModal(true)} className="text-slate-400 hover:text-white flex items-center gap-1 whitespace-nowrap">
               <HelpCircle className="w-3.5 h-3.5" /> {t.guide}
             </button>
@@ -2987,6 +2818,10 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-3 flex-wrap">
+                <label className="flex items-center gap-1.5 text-emerald-300 font-semibold cursor-pointer text-[11px]" title="Секој ритам се префрла во истата банка (User 1 ➔ User 1, Favorite 2 ➔ Favorite 2)">
+                  <input type="checkbox" checked={optPreserveOriginalBanks} onChange={e => setOptPreserveOriginalBanks(e.target.checked)} className="accent-emerald-500" />
+                  <span>1:1 Оригинални банки (User 1 ➔ User 1, Favorite 2 ➔ Favorite 2)</span>
+                </label>
                 <label className="flex items-center gap-1.5 text-slate-200 font-semibold cursor-pointer text-[11px]" title="При влечење на ритам, автоматски ги префрла и неговите семплови, PCG звуци, Keyboard Set-ови и подесувања">
                   <input type="checkbox" checked={optAutoCopySounds} onChange={e => setOptAutoCopySounds(e.target.checked)} className="accent-[#0ea5e9]" />
                   <span>Автоматски префрли сè со стилот (семплови, PCG, KBS и подесувања)</span>
@@ -4365,17 +4200,6 @@ export default function App() {
                     <option value="source">SET 1 (Лево · {sourceSizeMb.toFixed(1)} MB)</option>
                   </select>
                 </div>
-                <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-mono text-slate-500 uppercase">{t.whereSave}</span>
-                  <select
-                    value={exportMode}
-                    onChange={e => setExportMode(e.target.value as any)}
-                    className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-xs text-white"
-                  >
-                    <option value="zip+json">Preuzimanja (ZIP + report.json + mapping.txt)</option>
-                    <option value="zip">Preuzimanja (ZIP + mapping.txt)</option>
-                  </select>
-                </div>
                 {sourceSet && targetRamUsedMb > 0 && exportTargetScope !== 'source' && targetRamUsedMb < sourceSizeMb * 0.8 && (
                   <button
                     onClick={handleReplicateFullSet}
@@ -5038,17 +4862,6 @@ export default function App() {
                       className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-xs text-white font-bold w-60"
                     />
                   </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[10px] font-mono text-slate-500 uppercase">{t.whereSave}</span>
-                    <select
-                      value={exportMode}
-                      onChange={e => setExportMode(e.target.value as any)}
-                      className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-xs text-white"
-                    >
-                      <option value="zip+json">Preuzimanja (ZIP + report.json + mapping.txt)</option>
-                      <option value="zip">Preuzimanja (ZIP + mapping.txt)</option>
-                    </select>
-                  </div>
 
                   <button
                     onClick={() => handleRealExportSet('source')}
@@ -5325,9 +5138,9 @@ export default function App() {
 
             <div className="space-y-3 leading-relaxed text-slate-200">
               <div className="bg-[#0a1728] border border-[#1f395c] rounded-xl p-3.5 space-y-2">
-                <strong className="text-emerald-400 block text-sm">1. Директен избор на аудио драјвер (High Definition Audio Device / Realtek)</strong>
+                <strong className="text-emerald-400 block text-sm">1. Аудио плеер за стилови и семплови</strong>
                 <p className="text-slate-300 text-[11px]">
-                  Во менито <strong>„Звук & Драјвер“</strong> (горе десно) ги имате сите аудио излези од вашиот компјутер. Користете го копчето <strong>„Избери од PC“</strong> за директен избор на било која звучна картичка без ограничувања.
+                  Кликнете ▶ на било кој ритам или семпл за директно слушање преку системскиот аудио излез без потреба од дополнителни драјвери.
                 </p>
               </div>
 
@@ -5507,338 +5320,6 @@ export default function App() {
               <span className="tabular-nums text-slate-200 font-bold">
                 {loadingProgress.processed} / {loadingProgress.total} фајлови
               </span>
-            </div>
-          </div>
-        </div>
-      )}
-      {/* SOUND SETTINGS & AUDIO DRIVER PICKER MODAL */}
-      {showSoundSettingsModal && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#102036] border border-[#0ea5e9]/50 rounded-2xl max-w-2xl w-full p-6 shadow-2xl flex flex-col gap-5 relative text-xs max-h-[90vh] overflow-y-auto">
-            <button onClick={() => setShowSoundSettingsModal(false)} className="absolute top-4 right-4 p-2 rounded-lg bg-[#0a1728] text-slate-300 hover:text-white">
-              <X className="w-4 h-4" />
-            </button>
-
-            <div className="flex items-center gap-3 border-b border-[#1f395c] pb-3 pr-10">
-              <div className="w-10 h-10 rounded-xl bg-[#0ea5e9]/20 border border-[#0ea5e9]/40 flex items-center justify-center text-[#0ea5e9] shrink-0">
-                <Volume2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-black text-white">Подесување на звук и избор на Аудио Драјвер</h2>
-                <p className="text-[11px] text-slate-400">Одберете звучна картичка / излезен драјвер, латенција, EQ и миксер гласност во живо.</p>
-              </div>
-            </div>
-
-            {/* 1. AUDIO OUTPUT DRIVER SELECTOR */}
-            <div className="bg-[#0a1728] border border-[#1f395c] rounded-xl p-4 flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-mono font-bold text-[#0ea5e9] uppercase tracking-wider">
-                  1. Излезен Аудио Драјвер (Audio Output Device)
-                </span>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-slate-400">
-                  <span
-                    className={`px-2 py-0.5 rounded border font-bold ${
-                      audioDiag.state === 'running'
-                        ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-400'
-                        : 'bg-amber-950/60 border-amber-500/40 text-amber-300'
-                    }`}
-                  >
-                    Мотор: {audioDiag.state === 'running' ? 'АКТИВЕН' : 'ПАУЗИРАН'}
-                  </span>
-                  {audioDiag.state !== 'running' && (
-                    <button
-                      onClick={async () => {
-                        const ok = await audioEngine.ensureRunning();
-                        setAudioDiag(audioEngine.getEngineDiagnostics());
-                        if (ok) notify('success', 'Аудио моторот е отклучен и активен.');
-                      }}
-                      className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-black"
-                    >
-                      Активирај аудио
-                    </button>
-                  )}
-                  <span className="px-2 py-0.5 rounded bg-[#102036] border border-[#1f395c] text-emerald-400">
-                    {audioDiag.sampleRate} Hz
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-[#102036] border border-[#1f395c] text-slate-200">
-                    Latency ~{audioDiag.baseLatencyMs} ms
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                {(() => {
-                  const defaultDev = audioDevices.find(d => d.deviceId === 'default');
-                  const extraDevices = audioDevices.filter(d => d.deviceId !== 'default');
-                  const hasSelectedInList =
-                    audioSettings.deviceId === 'default' ||
-                    extraDevices.some(d => d.deviceId === audioSettings.deviceId);
-                  return (
-                    <select
-                      value={audioSettings.deviceId}
-                      onChange={e => handleSelectAudioDriver(e.target.value)}
-                      className="flex-1 bg-[#102036] border border-[#1f395c] rounded-xl px-3 py-2.5 text-white font-bold focus:outline-none focus:border-[#0ea5e9]"
-                    >
-                      <option value="default">
-                        {defaultDev && defaultDev.label && !defaultDev.label.startsWith('Системски')
-                          ? `Системски стандарден (${defaultDev.label})`
-                          : 'Системски стандарден драјвер (Default / High Definition Audio)'}
-                      </option>
-                      {extraDevices.map(d => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label}
-                        </option>
-                      ))}
-                      {!hasSelectedInList && audioSettings.deviceId && (
-                        <option value={audioSettings.deviceId}>
-                          {audioSettings.deviceLabel || audioSettings.deviceId}
-                        </option>
-                      )}
-                    </select>
-                  );
-                })()}
-
-                <button
-                  onClick={() => refreshAudioDevices(true)}
-                  className="px-3.5 py-2 bg-[#102036] hover:bg-[#192e4b] border border-[#0ea5e9]/40 text-[#0ea5e9] font-bold rounded-xl flex items-center justify-center gap-1.5 shrink-0"
-                  title="Скенирај и прикажи ги точните имиња на сите аудио драјвери"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" /> Пронајди драјвери
-                </button>
-
-                {audioNativePickerSupported && (
-                  <button
-                    onClick={handlePickNativeDriver}
-                    className="px-3.5 py-2 bg-[#102036] hover:bg-[#192e4b] border border-cyan-500/40 text-cyan-300 font-bold rounded-xl flex items-center justify-center gap-1.5 shrink-0"
-                    title="Отвори го системскиот прозорец на Windows/Chrome за избор на звучна картичка"
-                  >
-                    <Sliders className="w-3.5 h-3.5" /> Избери од PC
-                  </button>
-                )}
-
-                <button
-                  onClick={async () => {
-                    const ok = await audioEngine.playDriverTestSound();
-                    setAudioDiag(audioEngine.getEngineDiagnostics());
-                    notify(
-                      ok ? 'success' : 'error',
-                      ok
-                        ? `Тест сигнал испратен на: ${audioEngine.getAudioSettings().deviceLabel}`
-                        : 'Прелистувачот го блокира аудио моторот — кликнете уште еднаш на „Активирај аудио“.'
-                    );
-                  }}
-                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 shrink-0"
-                >
-                  <Play className="w-3.5 h-3.5" /> Тест звук
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#102036]/80 border border-[#1f395c] rounded-lg px-3 py-2">
-                <span className="text-slate-400">
-                  Активен излез:{' '}
-                  <strong className="text-emerald-300">{audioSettings.deviceLabel}</strong>
-                </span>
-                <span className="font-mono text-[10px] text-slate-400">
-                  Пронајдени уреди: {audioDevices.length || 1}
-                </span>
-              </div>
-
-              {audioDevices.length > 1 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {audioDevices.map(dev => {
-                    const active = audioSettings.deviceId === dev.deviceId;
-                    return (
-                      <button
-                        key={dev.deviceId}
-                        onClick={() => handleSelectAudioDriver(dev.deviceId)}
-                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-all ${
-                          active
-                            ? 'bg-emerald-950/60 border-emerald-500 text-emerald-300'
-                            : 'bg-[#102036] border-[#1f395c] text-slate-300 hover:border-[#0ea5e9]'
-                        }`}
-                      >
-                        <Volume2 className="w-3 h-3 shrink-0" />
-                        <span className="truncate max-w-[260px]">{dev.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {audioPermissionError && (
-                <p className="text-[11px] text-rose-300 font-mono">
-                  {audioPermissionError}
-                </p>
-              )}
-
-              {audioNoMicFound && !audioIsIframe && (
-                <div className="bg-sky-950/40 border border-sky-500/40 rounded-xl p-3 text-[11px] text-sky-200 leading-relaxed">
-                  <strong className="block text-sky-300">Нема прикачен микрофон за отклучување на листата</strong>
-                  На Windows без микрофон, прелистувачот го испраќа звукот директно на вашиот главен драјвер (<strong>High Definition Audio Device</strong> преку „Системски стандарден драјвер“). За да видите посебен уред, кликнете <strong>„Избери од PC“</strong> (во Chrome/Edge) или проверете во <em>Windows Sound → Playback</em> дали <strong>High Definition Audio Device</strong> е вклучен (Enabled / Default).
-                </div>
-              )}
-
-              {audioNeedsPermission && !audioIsIframe && !audioNoMicFound && (
-                <p className="text-[11px] text-amber-300 font-mono">
-                  Кликнете „Пронајди драјвери“ и дозволете пристап за да ги прикажете точните имиња (High Definition Audio Device, Realtek, USB Audio, KORG, HDMI...).
-                </p>
-              )}
-
-              {(audioIsIframe && (audioDevices.length <= 1 || audioNeedsPermission || audioPolicyBlocked || Boolean(audioPermissionError))) && (
-                <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="text-[11px] text-amber-200 leading-relaxed">
-                    <strong className="block text-amber-300">Вградениот преглед го блокира читањето на PC звучните картички</strong>
-                    Стандардниот излез (Default) веќе свири на вашиот главен Windows уред, но за да го видите и одберете директно <strong>High Definition Audio Device</strong>, <strong>Realtek</strong> или <strong>USB/KORG</strong> драјверот, отворете ја апликацијата во нов таб.
-                  </div>
-                  <a
-                    href={typeof window !== 'undefined' ? window.location.href : '#'}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-lg flex items-center justify-center gap-1.5 shrink-0 text-[11px]"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" /> Отвори во нов таб за сите драјвери од PC
-                  </a>
-                </div>
-              )}
-
-              {!audioSinkSupported && (
-                <p className="text-[11px] text-slate-400 font-mono">
-                  Прелистувачот користи стандарден системски аудио излез (Chrome и Edge овозможуваат директен избор на хардверски аудио драјвер).
-                </p>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                {([
-                  { id: 'interactive', label: 'Interactive (Најбрзо)', desc: 'Минимално доцнење за живо свирење' },
-                  { id: 'balanced', label: 'Balanced (Балансирано)', desc: 'Оптимално за стилови и семплови' },
-                  { id: 'playback', label: 'Playback (Стабилно)', desc: 'Поголем бафер без сецкање' },
-                ] as const).map(mode => (
-                  <button
-                    key={mode.id}
-                    onClick={() => updateAudioSettingsState({ latencyHint: mode.id })}
-                    className={`p-2.5 rounded-xl border text-left transition-all ${
-                      audioSettings.latencyHint === mode.id
-                        ? 'bg-[#0ea5e9]/15 border-[#0ea5e9] text-white'
-                        : 'bg-[#102036] border-[#1f395c] text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <span className="font-bold block text-[11px]">{mode.label}</span>
-                    <span className="text-[10px] opacity-80">{mode.desc}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 2. MASTER MIXER VOLUMES + 3-BAND EQ */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-[#0a1728] border border-[#1f395c] rounded-xl p-4 flex flex-col gap-3">
-                <span className="text-[11px] font-mono font-bold text-emerald-400 uppercase tracking-wider">
-                  2. Миксер и Гласност
-                </span>
-
-                {[
-                  { key: 'masterVolume', label: 'Мастер Гласност (Master)', min: 0, max: 100, unit: '%' },
-                  { key: 'styleVolume', label: 'Гласност на Стил (Style)', min: 0, max: 100, unit: '%' },
-                  { key: 'drumsGain', label: 'Тапани и Перкусии (Drums/Perc)', min: 0, max: 150, unit: '%' },
-                  { key: 'bassSampleGain', label: 'Бас и Оригинални Семплови', min: 0, max: 150, unit: '%' },
-                  { key: 'keyboardVolume', label: 'Клавијатура / Тест Ноти', min: 0, max: 100, unit: '%' },
-                ].map(slider => {
-                  const val = audioSettings[slider.key as keyof AudioSettingsState] as number;
-                  return (
-                    <div key={slider.key}>
-                      <div className="flex justify-between font-mono text-[11px] mb-1">
-                        <span className="text-slate-300">{slider.label}</span>
-                        <span className="text-[#0ea5e9] font-bold">{val}{slider.unit}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={slider.min}
-                        max={slider.max}
-                        value={val}
-                        onChange={e => updateAudioSettingsState({ [slider.key]: Number(e.target.value) } as Partial<AudioSettingsState>)}
-                        className="w-full accent-[#0ea5e9]"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="bg-[#0a1728] border border-[#1f395c] rounded-xl p-4 flex flex-col gap-3">
-                <span className="text-[11px] font-mono font-bold text-[#0ea5e9] uppercase tracking-wider">
-                  3. Еквилајзер (EQ), Ефекти и Заштита
-                </span>
-
-                {[
-                  { key: 'eqBassDb', label: 'Бас (Low Shelf 120 Hz)', min: -12, max: 12 },
-                  { key: 'eqMidDb', label: 'Средни (Mid 1.2 kHz)', min: -12, max: 12 },
-                  { key: 'eqTrebleDb', label: 'Високи (Treble 6 kHz)', min: -12, max: 12 },
-                ].map(eq => {
-                  const val = audioSettings[eq.key as keyof AudioSettingsState] as number;
-                  return (
-                    <div key={eq.key}>
-                      <div className="flex justify-between font-mono text-[11px] mb-1">
-                        <span className="text-slate-300">{eq.label}</span>
-                        <span className="text-emerald-400 font-bold">{val > 0 ? `+${val}` : val} dB</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={eq.min}
-                        max={eq.max}
-                        value={val}
-                        onChange={e => updateAudioSettingsState({ [eq.key]: Number(e.target.value) } as Partial<AudioSettingsState>)}
-                        className="w-full accent-emerald-400"
-                      />
-                    </div>
-                  );
-                })}
-
-                <div>
-                  <div className="flex justify-between font-mono text-[11px] mb-1">
-                    <span className="text-slate-300">Стерео Просторен Reverb</span>
-                    <span className="text-[#0ea5e9] font-bold">{audioSettings.roomAmbience}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={60}
-                    value={audioSettings.roomAmbience}
-                    onChange={e => updateAudioSettingsState({ roomAmbience: Number(e.target.value) })}
-                    className="w-full accent-[#0ea5e9]"
-                  />
-                </div>
-
-                <label className="flex items-center justify-between p-2.5 bg-[#102036] border border-[#1f395c] rounded-xl cursor-pointer mt-1">
-                  <div>
-                    <span className="font-bold text-white block text-[11px]">Мастер Лимитер (Заштита од клипинг)</span>
-                    <span className="text-[10px] text-slate-400">Го штити звукот од дисторзија при јаки семплови</span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={audioSettings.limiterEnabled}
-                    onChange={e => updateAudioSettingsState({ limiterEnabled: e.target.checked })}
-                    className="accent-emerald-400 w-4 h-4"
-                  />
-                </label>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <button
-                onClick={() => {
-                  updateAudioSettingsState({ ...DEFAULT_AUDIO_SETTINGS });
-                  void handleSelectAudioDriver('default');
-                  notify('info', 'Подесувањата на звукот се вратени на стандардни.');
-                }}
-                className="px-4 py-2 bg-[#0a1728] hover:bg-[#192e4b] border border-[#1f395c] rounded-xl text-slate-300 font-bold"
-              >
-                Ресетирај стандардно
-              </button>
-              <button
-                onClick={() => setShowSoundSettingsModal(false)}
-                className="px-5 py-2 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold rounded-xl shadow"
-              >
-                Готово / Зачувај
-              </button>
             </div>
           </div>
         </div>

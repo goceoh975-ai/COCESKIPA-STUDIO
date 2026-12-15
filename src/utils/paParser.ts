@@ -33,6 +33,10 @@ export interface StyleFileEntry {
   buffer: ArrayBuffer;
   fileRef?: Blob;
   isBankSubStyle?: boolean;
+  bankFileRef?: Blob;
+  bankBuffer?: ArrayBuffer;
+  bankFileSize?: number;
+  bankRelativePath?: string;
   tempo: number | null;
   timeSignature: string | null;
   styleBankCode: string | null;
@@ -121,18 +125,21 @@ const KORG_CHUNK_BLACKLIST = new Set([
   'WAVE', 'fmt ', 'data', 'LIST', 'INFO', 'KBEG', 'KEND', 'BANK', 'USER'
 ]);
 
-// Normalize Korg bank folder/file names into clean User / Favorite / Bank labels
+// Normalize Korg bank folder/file names into clean User / Favorite / Direct / Local labels
 export function normalizeBankName(raw: string): string {
   const cleaned = raw.replace(/\.(STY|STG|KST|SET|PRF|KBD|KBS)$/i, '').trim();
   const upper = cleaned.toUpperCase();
-  const userMatch = upper.match(/^USER\s*0?(\d+)$/);
+  const userMatch = upper.match(/^USER[\s_-]*0?(\d+)$/);
   if (userMatch) return `USER${userMatch[1].padStart(2, '0')}`;
 
-  const favMatch = upper.match(/^FAVORIT(?:E)?\s*0?(\d+)$/);
+  const favMatch = upper.match(/^(?:FAVORIT(?:E)?|FAV)[\s_-]*0?(\d+)$/);
   if (favMatch) return `Favorite ${parseInt(favMatch[1], 10)}`;
 
-  const dirMatch = upper.match(/^DIRECT\s*0?(\d+)$/);
+  const dirMatch = upper.match(/^DIRECT[\s_-]*0?(\d+)$/);
   if (dirMatch) return `Direct ${parseInt(dirMatch[1], 10)}`;
+
+  const localMatch = upper.match(/^LOCAL[\s_-]*0?(\d+)$/);
+  if (localMatch) return `Local ${parseInt(localMatch[1], 10)}`;
 
   return cleaned || 'USER01';
 }
@@ -372,7 +379,7 @@ function tryExtractBankSubStyles(
   forceBankScan: boolean = false
 ): StyleFileEntry[] | null {
   const upperFile = fileName.toUpperCase();
-  const isBankContainerName = /^(USER|FAVORIT|FAVORITE|LOCAL|DIRECT|BANK)\d*\.STY$/i.test(upperFile);
+  const isBankContainerName = /^(USER|FAVORIT(?:E)?|FAV|LOCAL|DIRECT|BANK)[\s_-]*\d*\.STY$/i.test(upperFile);
   if ((!isBankContainerName && !forceBankScan) || buffer.byteLength < 24576) {
     return null;
   }
@@ -582,7 +589,7 @@ export function parseSetFiles(
       } else if (styleFolderIdx >= 0 && styleFolderIdx === parts.length - 2) {
         // Bank file directly inside STYLE/ (e.g. STYLE/USER01.STY, STYLE/ACA.STY, STYLE/SVADBA.STY)
         bankName = normalizeBankName(fileName);
-      } else if (/^(USER|FAVORIT|FAVORITE|LOCAL|DIRECT|BANK)\d*\.(STY|STG|KST)$/i.test(fileName)) {
+      } else if (/^(USER|FAVORIT(?:E)?|FAV|LOCAL|DIRECT|BANK)[\s_-]*\d*\.(STY|STG|KST)$/i.test(fileName)) {
         bankName = normalizeBankName(fileName);
       } else if (styleFolderIdx === -1 && parts.length >= 2 && !/\.(SET|KST)$/i.test(parts[parts.length - 2])) {
         // User selected the STYLE folder directly or a bank subfolder directly
@@ -597,9 +604,12 @@ export function parseSetFiles(
         if (subStyles && subStyles.length > 0) {
           subStyles.forEach(s => {
             s.relativePath = relativePath;
+            s.bankRelativePath = relativePath;
+            s.bankFileRef = fileRef;
+            s.bankBuffer = buffer;
+            s.bankFileSize = actualSize;
           });
           styles.push(...subStyles);
-          // Preserve intact multi-style bank container in extraFiles if needed, or mark sub-styles uniquely
         } else {
           const single = parseSingleStyleBuffer(fileName, normalizedPath, bankName, buffer);
           single.relativePath = relativePath;
