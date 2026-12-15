@@ -1799,7 +1799,7 @@ export default function App() {
 
   const handleDownloadSingleHtml = async () => {
     try {
-      const res = await fetch('/coceski_studio_standalone.html');
+      const res = await fetch('./coceski_studio_standalone.html');
       const htmlText = await res.text();
       const blob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
