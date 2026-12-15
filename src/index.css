@@ -7,19 +7,19 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #07111e;
+  background: #111214;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1f395c;
+  background: #343840;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #0ea5e9;
+  background: #eab308;
 }
 
 body {
-  background-color: #07111e;
-  color: #f1f5f9;
+  background-color: #111214;
+  color: #f4f4f5;
 }

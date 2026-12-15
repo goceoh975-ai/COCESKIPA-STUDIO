@@ -18,7 +18,7 @@ function createWindow() {
     minHeight: 680,
     show: true,
     autoHideMenuBar: true,
-    backgroundColor: '#07111e',
+    backgroundColor: '#111214',
     title: 'COCESKI GA STUDIO v3',
     webPreferences: {
       nodeIntegration: false,
@@ -46,11 +46,11 @@ function createWindow() {
       const errorHtml = `
         <!doctype html>
         <html>
-          <body style="margin:0;background:#07111e;color:#f1f5f9;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;">
-            <div style="max-width:520px;padding:28px;border:1px solid #1f395c;border-radius:16px;background:#0d1b2e;">
-              <h2 style="margin:0 0 10px;color:#38bdf8;">COCESKI GA STUDIO v3</h2>
+          <body style="margin:0;background:#111214;color:#f4f4f5;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;">
+            <div style="max-width:520px;padding:28px;border:1px solid #343840;border-radius:16px;background:#1c1e22;">
+              <h2 style="margin:0 0 10px;color:#eab308;">COCESKI GA STUDIO v3</h2>
               <p style="margin:0 0 8px;">Failed to load application bundle (${errorCode}: ${errorDescription}).</p>
-              <p style="margin:0;font-size:12px;color:#94a3b8;">Expected: ${distIndexPath}</p>
+              <p style="margin:0;font-size:12px;color:#a1a1aa;">Expected: ${distIndexPath}</p>
             </div>
           </body>
         </html>

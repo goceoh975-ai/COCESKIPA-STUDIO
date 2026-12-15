@@ -10,11 +10,18 @@ import {
   Check, ChevronRight, ChevronLeft, ChevronDown, X, Eye, Globe, HelpCircle,
   Plus, Trash2, Settings, Database, ArrowRight, ArrowLeft,
   ChevronsRight, ChevronsLeft, Copy, Wrench, Home, Edit3, Cloud,
-  Undo2, Redo2, History, Info, Play, Square, Volume2
+  Undo2, Redo2, History, Info, Play, Square, Volume2, Lock, KeyRound
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { buildStreamingZipBlob, writeStreamingZipToStream, ZipInputEntry } from './utils/zipBuilder';
 import { exportRealSetToDisk } from './utils/realSetExport';
+import {
+  DEMO_DURATION_MS,
+  getSavedLicenseCode,
+  saveLicenseCode,
+  getOrInitDemoStartTime,
+  formatRemainingTime,
+} from './utils/license';
 import {
   ParsedSetData, StyleFileEntry, PerformanceFileEntry, SoundFileEntry, PadFileEntry, ExtraFileEntry, LoadProgressInfo,
   parseZipFile, parseDirectoryFiles, parseSetFiles, resolveStyleBundle, normalizeBankName
@@ -244,6 +251,19 @@ export default function App() {
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showLicenseModal, setShowLicenseModal] = useState(false);
   const [showOfflineExeModal, setShowOfflineExeModal] = useState(false);
+
+  // Offline License & 10-Minute Demo State
+  const [activatedLicense, setActivatedLicense] = useState<string | null>(() => getSavedLicenseCode());
+  const [demoStartedAt] = useState<number>(() => getOrInitDemoStartTime());
+  const [demoRemainingMs, setDemoRemainingMs] = useState<number>(() =>
+    Math.max(0, DEMO_DURATION_MS - (Date.now() - demoStartedAt))
+  );
+  const [licenseInput, setLicenseInput] = useState('');
+  const [licenseError, setLicenseError] = useState<string | null>(null);
+  const [licensePromptReason, setLicensePromptReason] = useState<'save' | 'expired' | 'manual' | null>(null);
+  const pendingExportRef = useRef<{ type: 'zip' | 'real'; scope?: 'auto' | 'source' | 'target' } | null>(null);
+  const isDemoExpired = !activatedLicense && demoRemainingMs <= 0;
+
   const [statusBanner, setStatusBanner] = useState<{ type: 'info' | 'success' | 'error'; text: string } | null>(null);
   const [loadingProgress, setLoadingProgress] = useState<LoadProgressInfo | null>(null);
   const [conversionLogs, setConversionLogs] = useState<string[]>([]);
@@ -309,6 +329,52 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
+
+  // 10-Minute Demo Countdown Timer
+  useEffect(() => {
+    if (activatedLicense) return;
+    const tick = () => {
+      const rem = Math.max(0, DEMO_DURATION_MS - (Date.now() - demoStartedAt));
+      setDemoRemainingMs(rem);
+      if (rem <= 0) {
+        setLicensePromptReason(prev => prev || 'expired');
+      }
+    };
+    tick();
+    const timerId = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timerId);
+  }, [activatedLicense, demoStartedAt]);
+
+  const openLicensePrompt = (reason: 'save' | 'expired' | 'manual') => {
+    setLicensePromptReason(reason);
+    setLicenseError(null);
+    setShowLicenseModal(true);
+  };
+
+  const handleActivateLicense = () => {
+    const saved = saveLicenseCode(licenseInput);
+    if (!saved) {
+      setLicenseError('Невалиден License Code. Проверете го кодот и обидете се повторно.');
+      return;
+    }
+    setActivatedLicense(saved);
+    setLicenseError(null);
+    setLicenseInput('');
+    setShowLicenseModal(false);
+    setLicensePromptReason(null);
+    notify('success', `Лиценцата (${saved}) е успешно активирана! Сите функции и зачувување на сетови се отклучени.`);
+    const pending = pendingExportRef.current;
+    pendingExportRef.current = null;
+    if (pending) {
+      window.setTimeout(() => {
+        if (pending.type === 'zip') {
+          void handleExportZip(pending.scope);
+        } else {
+          void handleRealExportSet(pending.scope);
+        }
+      }, 80);
+    }
+  };
 
   const addLog = (msg: string) => {
     const ts = new Date().toLocaleTimeString();
@@ -997,18 +1063,18 @@ export default function App() {
   const renderAuditionDeck = () => {
     if (!auditionMeta || !auditionStyleRef) {
       return (
-        <div className="mx-5 mt-3 px-4 py-2 bg-[#0a1728]/90 border border-[#1f395c] rounded-xl flex items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 text-slate-300">
-            <Volume2 className="w-4 h-4 text-[#0ea5e9] shrink-0" />
+        <div className="mx-5 mt-3 px-4 py-2 bg-[#18191c]/90 border border-[#343840] rounded-xl flex items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-zinc-300">
+            <Volume2 className="w-4 h-4 text-[#eab308] shrink-0" />
             <span>
-              Кликнете <strong className="text-[#0ea5e9]">▶ Слушни</strong> на било кој стил во <strong>SET 1</strong> или <strong>SET 2</strong> за да го чуете комплет со оригиналните семплови, варијации и акорди пред префрлање.
+              Кликнете <strong className="text-[#eab308]">▶ Слушни</strong> на било кој стил во <strong>SET 1</strong> или <strong>SET 2</strong> за да го чуете комплет со оригиналните семплови, варијации и акорди пред префрлање.
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {sourceSet && sourceSet.styles.length > 0 && (
               <button
                 onClick={() => handleAuditionStyle(sourceSet.styles[0], 'SET 1')}
-                className="px-3 py-1 bg-[#0ea5e9]/20 hover:bg-[#0ea5e9] text-[#0ea5e9] hover:text-white border border-[#0ea5e9]/40 rounded-lg font-bold text-[11px] flex items-center gap-1.5 transition-colors"
+                className="px-3 py-1 bg-[#eab308]/20 hover:bg-[#eab308] text-[#eab308] hover:text-zinc-950 border border-[#eab308]/40 rounded-lg font-bold text-[11px] flex items-center gap-1.5 transition-colors"
               >
                 <Play className="w-3 h-3" /> Слушни прв ритам
               </button>
@@ -1019,7 +1085,7 @@ export default function App() {
     }
 
     return (
-      <div className="mx-5 mt-3 p-3.5 bg-gradient-to-r from-[#0a1728] via-[#102036] to-[#0a1728] border border-[#0ea5e9]/50 rounded-2xl shadow-xl flex flex-col gap-2.5 text-xs">
+      <div className="mx-5 mt-3 p-3.5 bg-gradient-to-r from-[#18191c] via-[#202226] to-[#18191c] border border-[#eab308]/50 rounded-2xl shadow-xl flex flex-col gap-2.5 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -1037,15 +1103,15 @@ export default function App() {
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded ${
-                  auditionMeta.origin === 'SET 1' ? 'bg-[#0ea5e9]/20 text-[#0ea5e9]' : 'bg-emerald-500/20 text-emerald-400'
+                  auditionMeta.origin === 'SET 1' ? 'bg-[#eab308]/20 text-[#eab308]' : 'bg-emerald-500/20 text-emerald-400'
                 }`}>
                   {auditionMeta.origin}
                 </span>
                 <span className="font-black text-white text-sm truncate">{auditionMeta.styleName}</span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#0a1728] border border-[#1f395c] text-emerald-400">
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#18191c] border border-[#343840] text-emerald-400">
                   {auditionMeta.timeSignature} · {auditionTempo} BPM
                 </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#0a1728] border border-[#1f395c] text-[#0ea5e9]">
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#18191c] border border-[#343840] text-[#eab308]">
                   {auditionMeta.activeSampleCount > 0
                     ? `Оригинални семплови: ${auditionMeta.activeSampleCount}`
                     : 'Pa Аранжер (нема .KSF/.PCM семпл)'}
@@ -1057,7 +1123,7 @@ export default function App() {
                 )}
               </div>
               {auditionMeta.loadedOriginalSamples.length > 0 && (
-                <div className="text-[10px] font-mono text-slate-400 truncate max-w-2xl mt-0.5">
+                <div className="text-[10px] font-mono text-zinc-400 truncate max-w-2xl mt-0.5">
                   Семплови: {auditionMeta.loadedOriginalSamples.slice(0, 6).join(', ')}
                   {auditionMeta.loadedOriginalSamples.length > 6 ? ` (+${auditionMeta.loadedOriginalSamples.length - 6})` : ''}
                 </div>
@@ -1066,8 +1132,8 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5 bg-[#0a1728] border border-[#1f395c] rounded-lg px-2 py-1">
-              <span className="text-[10px] font-mono text-slate-400">BPM</span>
+            <div className="flex items-center gap-1.5 bg-[#18191c] border border-[#343840] rounded-lg px-2 py-1">
+              <span className="text-[10px] font-mono text-zinc-400">BPM</span>
               <input
                 type="range"
                 min={55}
@@ -1078,9 +1144,9 @@ export default function App() {
                   setAuditionTempo(v);
                   audioEngine.setTempo(v);
                 }}
-                className="w-20 accent-[#0ea5e9]"
+                className="w-20 accent-[#eab308]"
               />
-              <span className="text-[11px] font-mono font-bold text-[#0ea5e9] w-7">{auditionTempo}</span>
+              <span className="text-[11px] font-mono font-bold text-[#eab308] w-7">{auditionTempo}</span>
             </div>
 
             {auditionMeta.origin === 'SET 1' && (
@@ -1097,7 +1163,7 @@ export default function App() {
                 handleStopAudition();
                 setAuditionMeta(null);
               }}
-              className="p-1.5 rounded-lg bg-[#0a1728] text-slate-400 hover:text-white border border-[#1f395c]"
+              className="p-1.5 rounded-lg bg-[#18191c] text-zinc-400 hover:text-white border border-[#343840]"
               title="Затвори плеер"
             >
               <X className="w-3.5 h-3.5" />
@@ -1106,7 +1172,7 @@ export default function App() {
         </div>
 
         {/* ROW 2: SECTIONS + CHORDS + BEAT STEP BAR + TRACK MUTES */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#1f395c]/80 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#343840]/80 pt-2">
           <div className="flex items-center gap-1 flex-wrap">
             {['Intro 1', 'Var 1', 'Var 2', 'Var 3', 'Var 4', 'Fill 1', 'Ending 1'].map(sec => (
               <button
@@ -1117,8 +1183,8 @@ export default function App() {
                 }}
                 className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-colors ${
                   auditionSection === sec
-                    ? 'bg-[#0ea5e9] text-white'
-                    : 'bg-[#0a1728] border border-[#1f395c] text-slate-400 hover:text-white'
+                    ? 'bg-[#eab308] text-zinc-950'
+                    : 'bg-[#18191c] border border-[#343840] text-zinc-400 hover:text-white'
                 }`}
               >
                 {sec}
@@ -1137,7 +1203,7 @@ export default function App() {
                 className={`px-2 py-1 rounded text-[10px] font-mono font-bold ${
                   auditionChord === ch
                     ? 'bg-emerald-600 text-white'
-                    : 'bg-[#0a1728] border border-[#1f395c] text-slate-400 hover:text-white'
+                    : 'bg-[#18191c] border border-[#343840] text-zinc-400 hover:text-white'
                 }`}
               >
                 {ch}
@@ -1164,11 +1230,11 @@ export default function App() {
                     auditionMutes[tr.id]
                       ? 'bg-rose-950/50 border-rose-500/40 text-rose-400 line-through'
                       : firing
-                        ? 'bg-[#0ea5e9]/25 border-[#0ea5e9] text-white'
-                        : 'bg-[#0a1728] border-[#1f395c] text-emerald-400'
+                        ? 'bg-[#eab308]/25 border-[#eab308] text-white'
+                        : 'bg-[#18191c] border-[#343840] text-emerald-400'
                   }`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full ${firing ? 'bg-[#0ea5e9]' : auditionMutes[tr.id] ? 'bg-rose-500' : 'bg-emerald-500/50'}`} />
+                  <span className={`w-1.5 h-1.5 rounded-full ${firing ? 'bg-[#eab308]' : auditionMutes[tr.id] ? 'bg-rose-500' : 'bg-emerald-500/50'}`} />
                   {tr.label}
                 </button>
               );
@@ -1183,10 +1249,10 @@ export default function App() {
               key={idx}
               className={`flex-1 h-1.5 rounded-full transition-all ${
                 auditionPlaying && auditionStep === idx
-                  ? 'bg-[#0ea5e9]'
+                  ? 'bg-[#eab308]'
                   : idx % 4 === 0
-                    ? 'bg-[#1f395c]'
-                    : 'bg-[#0a1728]'
+                    ? 'bg-[#343840]'
+                    : 'bg-[#18191c]'
               }`}
             />
           ))}
@@ -1912,6 +1978,12 @@ export default function App() {
 
   // Export New SET as .ZIP (uses showSaveFilePicker direct disk streaming when available, or non-expiring Blob download)
   const handleExportZip = async (scopeOverride?: 'auto' | 'source' | 'target') => {
+    if (!activatedLicense && !getSavedLicenseCode()) {
+      pendingExportRef.current = { type: 'zip', scope: scopeOverride };
+      openLicensePrompt(isDemoExpired ? 'expired' : 'save');
+      return;
+    }
+
     const pkg = collectExportPackage(scopeOverride);
     if (pkg.isEmpty) {
       notify('error', 'Нема ставки за извоз. Вчитајте сет или префрлете ритми, Keyboard Set-ови, PCG или семплови во SET 2.');
@@ -1999,6 +2071,12 @@ export default function App() {
 
   // Real Export .SET (writes an unpacked .SET directory directly to disk/USB without ZIP)
   const handleRealExportSet = async (scopeOverride?: 'auto' | 'source' | 'target') => {
+    if (!activatedLicense && !getSavedLicenseCode()) {
+      pendingExportRef.current = { type: 'real', scope: scopeOverride };
+      openLicensePrompt(isDemoExpired ? 'expired' : 'save');
+      return;
+    }
+
     const pkg = collectExportPackage(scopeOverride);
     if (pkg.isEmpty) {
       notify('error', 'Нема ставки за Real Export .SET. Вчитајте сет или префрлете ставки во SET 2.');
@@ -2172,7 +2250,7 @@ export default function App() {
   }, [sourceSet]);
 
   return (
-    <div className="min-h-screen bg-[#07111e] text-slate-100 flex font-sans select-none overflow-x-hidden">
+    <div className="min-h-screen bg-[#111214] text-zinc-100 flex font-sans select-none overflow-x-hidden">
       {/* HIDDEN INPUTS */}
       <input
         type="file"
@@ -2216,28 +2294,28 @@ export default function App() {
       />
 
       {/* LEFT SIDEBAR */}
-      <aside className={`${sidebarCollapsed ? 'w-16' : 'w-60'} bg-[#0a1728] border-r border-[#192e4b] flex flex-col justify-between shrink-0 h-screen sticky top-0 transition-all`}>
+      <aside className={`${sidebarCollapsed ? 'w-16' : 'w-60'} bg-[#18191c] border-r border-[#2a2d33] flex flex-col justify-between shrink-0 h-screen sticky top-0 transition-all`}>
         <div className="flex flex-col overflow-y-auto">
           {/* BRAND */}
-          <div className="px-4 py-3.5 flex items-center justify-between border-b border-[#192e4b]">
+          <div className="px-4 py-3.5 flex items-center justify-between border-b border-[#2a2d33]">
             {!sidebarCollapsed ? (
               <div className="flex items-center gap-2 min-w-0">
-                <div className="w-6 h-6 rounded bg-gradient-to-br from-[#0ea5e9] to-indigo-500 shadow-sm shadow-[#0ea5e9]/30 flex items-center justify-center text-[10px] font-black text-white shrink-0">C</div>
+                <div className="w-6 h-6 rounded bg-gradient-to-br from-[#eab308] to-amber-500 shadow-sm shadow-[#eab308]/30 flex items-center justify-center text-[10px] font-black text-white shrink-0">C</div>
                 <span className="text-xs font-black tracking-wider text-white truncate">COCESKI STUDIO</span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-gradient-to-r from-[#0ea5e9] to-indigo-500 text-white font-mono font-bold shrink-0">v3</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-gradient-to-r from-[#eab308] to-amber-500 text-white font-mono font-bold shrink-0">v3</span>
               </div>
             ) : (
-              <div className="w-7 h-7 mx-auto rounded bg-gradient-to-br from-[#0ea5e9] to-indigo-500 shadow-sm shadow-[#0ea5e9]/30 flex items-center justify-center text-xs font-black text-white">C</div>
+              <div className="w-7 h-7 mx-auto rounded bg-gradient-to-br from-[#eab308] to-amber-500 shadow-sm shadow-[#eab308]/30 flex items-center justify-center text-xs font-black text-white">C</div>
             )}
           </div>
 
           {/* NAVIGATION */}
           <div className="p-2.5 flex flex-col gap-5 text-xs font-medium">
             <div className="flex flex-col gap-1">
-              {!sidebarCollapsed && <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider px-2">SET</span>}
+              {!sidebarCollapsed && <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-wider px-2">SET</span>}
               <button
                 onClick={() => setActiveView('home')}
-                className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors ${activeView === 'home' ? 'bg-[#0ea5e9] text-white font-bold' : 'hover:bg-[#102036] text-slate-300'}`}
+                className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors ${activeView === 'home' ? 'bg-[#eab308] text-zinc-950 font-bold' : 'hover:bg-[#202226] text-zinc-300'}`}
                 title="Почетна"
               >
                 <Home className="w-4 h-4 shrink-0 text-current" />
@@ -2245,7 +2323,7 @@ export default function App() {
               </button>
               <button
                 onClick={() => setActiveView('organizer')}
-                className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors ${activeView === 'organizer' ? 'bg-[#0ea5e9] text-white font-bold' : 'hover:bg-[#102036] text-slate-300'}`}
+                className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors ${activeView === 'organizer' ? 'bg-[#eab308] text-zinc-950 font-bold' : 'hover:bg-[#202226] text-zinc-300'}`}
                 title="Распределување"
               >
                 <Layers className="w-4 h-4 shrink-0 text-current" />
@@ -2253,7 +2331,7 @@ export default function App() {
               </button>
               <button
                 onClick={() => setActiveView('transfer')}
-                className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors ${activeView === 'transfer' ? 'bg-[#0ea5e9] text-white font-bold' : 'hover:bg-[#102036] text-slate-300'}`}
+                className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors ${activeView === 'transfer' ? 'bg-[#eab308] text-zinc-950 font-bold' : 'hover:bg-[#202226] text-zinc-300'}`}
                 title="Пренесување и конвертирање"
               >
                 <ArrowRightLeft className="w-4 h-4 shrink-0 text-current" />
@@ -2261,36 +2339,36 @@ export default function App() {
               </button>
               <button
                 onClick={() => setActiveView('compare')}
-                className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors ${activeView === 'compare' ? 'bg-[#0ea5e9] text-white font-bold' : 'hover:bg-[#102036] text-slate-300'}`}
+                className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors ${activeView === 'compare' ? 'bg-[#eab308] text-zinc-950 font-bold' : 'hover:bg-[#202226] text-zinc-300'}`}
                 title="Споредба на сетови"
               >
-                <Database className="w-4 h-4 shrink-0 text-[#0ea5e9]" />
+                <Database className="w-4 h-4 shrink-0 text-[#eab308]" />
                 {!sidebarCollapsed && <span className="truncate">Споредба на сетови</span>}
               </button>
             </div>
 
             <div className="flex flex-col gap-1">
-              {!sidebarCollapsed && <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider px-2">ГРАДИТЕЛ НА СЕТ</span>}
+              {!sidebarCollapsed && <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-wider px-2">ГРАДИТЕЛ НА СЕТ</span>}
               <button
                 onClick={() => { handleClearTarget(); setActiveView('transfer'); }}
-                className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-[#102036] text-slate-300"
+                className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-[#202226] text-zinc-300"
                 title="Нов сет од нула"
               >
-                <Plus className="w-4 h-4 shrink-0 text-[#0ea5e9]" />
+                <Plus className="w-4 h-4 shrink-0 text-[#eab308]" />
                 {!sidebarCollapsed && <span className="truncate">Нов сет од нула</span>}
               </button>
               <button
                 onClick={() => addFilesInputRef.current?.click()}
-                className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-[#102036] text-slate-300"
+                className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg hover:bg-[#202226] text-zinc-300"
                 title="Додај во мојот сет"
               >
-                <Upload className="w-4 h-4 shrink-0 text-[#0ea5e9]" />
+                <Upload className="w-4 h-4 shrink-0 text-[#eab308]" />
                 {!sidebarCollapsed && <span className="truncate">Додај во мојот сет</span>}
               </button>
             </div>
 
             <div className="flex flex-col gap-1">
-              {!sidebarCollapsed && <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider px-2">ПРО АЛАТКИ</span>}
+              {!sidebarCollapsed && <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-wider px-2">ПРО АЛАТКИ</span>}
               {[
                 { id: 'normalizer', label: 'GA Нивелатор' },
                 { id: 'dktuner', label: 'GA DK Tuner' },
@@ -2309,10 +2387,10 @@ export default function App() {
                       setActiveView(tool.id as SidebarView);
                     }
                   }}
-                  className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition-colors ${activeView === tool.id ? 'bg-[#0ea5e9]/20 text-[#0ea5e9] font-bold' : 'hover:bg-[#102036] text-slate-400 hover:text-slate-200'}`}
+                  className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg transition-colors ${activeView === tool.id ? 'bg-[#eab308]/20 text-[#eab308] font-bold' : 'hover:bg-[#202226] text-zinc-400 hover:text-zinc-200'}`}
                   title={tool.label}
                 >
-                  <Wrench className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                  <Wrench className="w-3.5 h-3.5 shrink-0 text-zinc-500" />
                   {!sidebarCollapsed && <span className="truncate">{tool.label}</span>}
                 </button>
               ))}
@@ -2320,7 +2398,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="p-3 border-t border-[#192e4b] flex flex-col gap-2 text-[11px] text-slate-500">
+        <div className="p-3 border-t border-[#2a2d33] flex flex-col gap-2 text-[11px] text-zinc-500">
           {sourceSet && (
             <button
               onClick={() => {
@@ -2328,7 +2406,7 @@ export default function App() {
                 setSelectedSourceIds(new Set());
                 notify('info', 'Изворниот сет е затворен.');
               }}
-              className="flex items-center gap-2 px-2 py-1 rounded hover:bg-[#102036] hover:text-rose-400 text-left"
+              className="flex items-center gap-2 px-2 py-1 rounded hover:bg-[#202226] hover:text-rose-400 text-left"
             >
               <X className="w-3.5 h-3.5 shrink-0" />
               {!sidebarCollapsed && <span>{t.closeSet}</span>}
@@ -2336,7 +2414,7 @@ export default function App() {
           )}
           <button
             onClick={() => setSidebarCollapsed(v => !v)}
-            className="flex items-center gap-2 px-2 py-1 rounded hover:bg-[#102036] hover:text-white text-left"
+            className="flex items-center gap-2 px-2 py-1 rounded hover:bg-[#202226] hover:text-white text-left"
           >
             {sidebarCollapsed ? <ChevronRight className="w-3.5 h-3.5 mx-auto" /> : <><ChevronLeft className="w-3.5 h-3.5" /><span>{t.collapseMenu}</span></>}
           </button>
@@ -2346,9 +2424,9 @@ export default function App() {
       {/* MAIN CONTAINER */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* TOP HEADER */}
-        <header className="h-14 bg-[#0a1728] border-b border-[#192e4b] px-5 flex items-center justify-between shrink-0 gap-4">
+        <header className="h-14 bg-[#18191c] border-b border-[#2a2d33] px-5 flex items-center justify-between shrink-0 gap-4">
           <div className="flex items-center gap-2.5 shrink-0">
-            <span className="px-2 py-1 rounded bg-[#102036] border border-[#1f395c] text-[11px] font-bold text-white font-mono">
+            <span className="px-2 py-1 rounded bg-[#202226] border border-[#343840] text-[11px] font-bold text-white font-mono">
               {sourceSet ? `${sourceModel.toUpperCase()} SET` : t.appSub}
             </span>
             <span className="text-xs font-bold text-white truncate max-w-[180px]">
@@ -2357,28 +2435,28 @@ export default function App() {
           </div>
 
           <div className="flex-1 max-w-md relative">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2" />
+            <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-2" />
             <input
               ref={globalSearchRef}
               type="text"
               value={globalSearch}
               onChange={e => setGlobalSearch(e.target.value)}
               placeholder={t.globalSearch}
-              className="w-full bg-[#102036] border border-[#1f395c] rounded-lg pl-9 pr-14 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-[#0ea5e9]"
+              className="w-full bg-[#202226] border border-[#343840] rounded-lg pl-9 pr-14 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-[#eab308]"
             />
-            <span className="absolute right-2.5 top-1.5 text-[10px] text-slate-500 font-mono bg-[#192e4b] px-1.5 py-0.5 rounded">Ctrl+K</span>
+            <span className="absolute right-2.5 top-1.5 text-[10px] text-zinc-500 font-mono bg-[#2a2d33] px-1.5 py-0.5 rounded">Ctrl+K</span>
           </div>
 
           <div className="flex items-center gap-2.5 text-xs font-medium shrink-0">
-            <button onClick={() => setShowGuideModal(true)} className="text-slate-400 hover:text-white flex items-center gap-1 whitespace-nowrap">
+            <button onClick={() => setShowGuideModal(true)} className="text-zinc-400 hover:text-white flex items-center gap-1 whitespace-nowrap">
               <HelpCircle className="w-3.5 h-3.5" /> {t.guide}
             </button>
-            <div className="flex items-center bg-[#102036] border border-[#1f395c] rounded-lg p-0.5 gap-0.5">
+            <div className="flex items-center bg-[#202226] border border-[#343840] rounded-lg p-0.5 gap-0.5">
               {(['MK', 'SRB', 'EN'] as const).map(l => (
                 <button
                   key={l}
                   onClick={() => setLang(l)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-bold ${lang === l ? 'bg-[#0ea5e9] text-white' : 'text-slate-400 hover:text-white'}`}
+                  className={`px-2 py-0.5 rounded text-[11px] font-bold ${lang === l ? 'bg-[#eab308] text-zinc-950' : 'text-zinc-400 hover:text-zinc-950'}`}
                 >
                   {l}
                 </button>
@@ -2392,30 +2470,49 @@ export default function App() {
               <Cpu className="w-3.5 h-3.5" /> PC .EXE / Offline
             </button>
             <button
-              onClick={() => setShowLicenseModal(true)}
-              className="px-3.5 py-1.5 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold rounded-lg shadow whitespace-nowrap"
+              onClick={() => openLicensePrompt(isDemoExpired ? 'expired' : 'manual')}
+              className={`px-3.5 py-1.5 font-bold rounded-lg shadow whitespace-nowrap flex items-center gap-1.5 transition-colors ${
+                activatedLicense
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  : isDemoExpired
+                  ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse'
+                  : 'bg-[#eab308] hover:bg-[#ca8a04] text-zinc-950'
+              }`}
+              title={activatedLicense ? `Активирана лиценца: ${activatedLicense}` : 'Внесете License Code за активација'}
             >
-              Offline Pro
+              {activatedLicense ? (
+                <>
+                  <CheckCircle className="w-3.5 h-3.5" /> PRO ЛИЦЕНЦА
+                </>
+              ) : isDemoExpired ? (
+                <>
+                  <Lock className="w-3.5 h-3.5" /> DEMO ИСТЕЧЕ
+                </>
+              ) : (
+                <>
+                  <KeyRound className="w-3.5 h-3.5" /> DEMO · {formatRemainingTime(demoRemainingMs)}
+                </>
+              )}
             </button>
           </div>
         </header>
 
         {/* INLINE ANIMATED LOADING PROGRESS STRIP */}
         {loadingProgress && (
-          <div className="bg-[#0a1728] border-b border-[#0ea5e9]/40 px-5 py-2 flex flex-col gap-1.5">
+          <div className="bg-[#18191c] border-b border-[#eab308]/40 px-5 py-2 flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-[11px] font-mono">
-              <span className="text-[#0ea5e9] font-bold flex items-center gap-2">
+              <span className="text-[#eab308] font-bold flex items-center gap-2">
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                 {loadingProgress.phase}
-                {loadingProgress.currentFile ? <span className="text-slate-400 font-normal truncate max-w-[260px]">· {loadingProgress.currentFile}</span> : null}
+                {loadingProgress.currentFile ? <span className="text-zinc-400 font-normal truncate max-w-[260px]">· {loadingProgress.currentFile}</span> : null}
               </span>
               <span className="text-white font-bold tabular-nums">
                 {loadingProgress.processed} / {loadingProgress.total} ({loadingProgress.percent}%)
               </span>
             </div>
-            <div className="w-full h-2 bg-[#102036] rounded-full overflow-hidden border border-[#1f395c]">
+            <div className="w-full h-2 bg-[#202226] rounded-full overflow-hidden border border-[#343840]">
               <div
-                className="h-full bg-gradient-to-r from-[#0ea5e9] via-cyan-400 to-emerald-400 transition-all duration-150 ease-out"
+                className="h-full bg-gradient-to-r from-[#eab308] via-yellow-400 to-emerald-400 transition-all duration-150 ease-out"
                 style={{ width: `${Math.max(3, loadingProgress.percent)}%` }}
               />
             </div>
@@ -2423,42 +2520,42 @@ export default function App() {
         )}
 
         {/* TOP STATS BAR (REAL DATA — MATCHING SCREENSHOT WITHOUT HEALTH) */}
-        <div className="bg-[#102036] border-b border-[#1f395c] px-5 py-2.5 flex flex-wrap items-center justify-between gap-4 text-xs font-mono">
+        <div className="bg-[#202226] border-b border-[#343840] px-5 py-2.5 flex flex-wrap items-center justify-between gap-4 text-xs font-mono">
           <div className="flex items-center gap-6 flex-wrap">
             {sourceSet && (
               <>
                 <div className="flex flex-col gap-0.5 pr-2">
-                  <span className="self-start px-2 py-0.5 rounded bg-[#0ea5e9]/20 border border-[#0ea5e9]/40 text-[9px] font-bold text-[#0ea5e9] uppercase tracking-wider">
+                  <span className="self-start px-2 py-0.5 rounded bg-[#eab308]/20 border border-[#eab308]/40 text-[9px] font-bold text-[#eab308] uppercase tracking-wider">
                     {sourceModel.toUpperCase()} SET {sourceSet.detectedModelHint === 'Pa5X' ? '(.KST)' : '(.SET)'}
                   </span>
                   <span className="text-lg font-black text-white font-sans tracking-tight leading-tight truncate max-w-[220px]">
                     {sourceSet.setName}
                   </span>
                 </div>
-                <div className="h-8 w-[1px] bg-[#1f395c]"></div>
+                <div className="h-8 w-[1px] bg-[#343840]"></div>
               </>
             )}
 
             <div>
               <span className="text-lg font-black text-white block tabular-nums leading-tight">{sourceSet ? sourceSet.styles.length : 0}</span>
-              <span className="text-[10px] text-slate-400">ритми</span>
+              <span className="text-[10px] text-zinc-400">ритми</span>
             </div>
-            <div className="h-7 w-[1px] bg-[#1f395c]"></div>
+            <div className="h-7 w-[1px] bg-[#343840]"></div>
             <div>
               <span className="text-lg font-black text-white block tabular-nums leading-tight">{sourceSet ? sourceSet.performances.length : 0}</span>
-              <span className="text-[10px] text-slate-400">Keyboard Set-ови</span>
+              <span className="text-[10px] text-zinc-400">Keyboard Set-ови</span>
             </div>
-            <div className="h-7 w-[1px] bg-[#1f395c]"></div>
+            <div className="h-7 w-[1px] bg-[#343840]"></div>
             <div>
               <span className="text-lg font-black text-white block tabular-nums leading-tight">{sourceSet ? sourceSet.sounds.length : 0}</span>
-              <span className="text-[10px] text-slate-400">звуци</span>
+              <span className="text-[10px] text-zinc-400">звуци</span>
             </div>
-            <div className="h-7 w-[1px] bg-[#1f395c]"></div>
+            <div className="h-7 w-[1px] bg-[#343840]"></div>
             <div>
               <div className="flex items-baseline gap-1.5">
                 <span className="text-lg font-black text-emerald-400 tabular-nums leading-tight">{sourceSizeMb.toFixed(1)} MB</span>
               </div>
-              <span className="text-[10px] text-slate-400 block">
+              <span className="text-[10px] text-zinc-400 block">
                 семплови од {(KORG_MODELS.find(m => m.id === sourceModel)?.ramMb || 4096).toLocaleString('de-DE')} MB
               </span>
               {/* Segmented LED Progress Bar */}
@@ -2474,7 +2571,7 @@ export default function App() {
                       className={`w-1.5 h-2 rounded-[1px] ${
                         i < litCount
                           ? ratio > 0.9 ? 'bg-rose-400' : 'bg-emerald-400'
-                          : 'bg-[#1f395c]'
+                          : 'bg-[#343840]'
                       }`}
                     />
                   ));
@@ -2484,11 +2581,11 @@ export default function App() {
           </div>
 
           <div className="flex flex-col gap-0.5 text-xs">
-            <span className="text-[9px] text-slate-500 uppercase tracking-wider">МОДЕЛ НА КЛАВИЈАТУРАТА</span>
+            <span className="text-[9px] text-zinc-500 uppercase tracking-wider">МОДЕЛ НА КЛАВИЈАТУРАТА</span>
             <select
               value={sourceModel}
               onChange={e => setSourceModel(e.target.value)}
-              className="bg-[#0a1728] border border-[#1f395c] rounded-lg px-3 py-1.5 font-bold text-white text-xs"
+              className="bg-[#18191c] border border-[#343840] rounded-lg px-3 py-1.5 font-bold text-white text-xs"
             >
               {KORG_MODELS.map(m => (
                 <option key={m.id} value={m.id}>
@@ -2506,7 +2603,7 @@ export default function App() {
               ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
               : statusBanner.type === 'success'
                 ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
-                : 'bg-[#102036] border-[#1f395c] text-slate-200'
+                : 'bg-[#202226] border-[#343840] text-zinc-200'
           }`}>
             <span>{statusBanner.text}</span>
             <button onClick={() => setStatusBanner(null)} className="p-0.5 hover:text-white"><X className="w-3.5 h-3.5" /></button>
@@ -2525,32 +2622,32 @@ export default function App() {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div
                   onClick={() => sourceFolderInputRef.current?.click()}
-                  className="bg-[#102036] border-2 border-[#0ea5e9] rounded-xl p-3.5 flex items-center gap-3 text-xs cursor-pointer shadow"
+                  className="bg-[#202226] border-2 border-[#eab308] rounded-xl p-3.5 flex items-center gap-3 text-xs cursor-pointer shadow"
                 >
-                  <span className="w-6 h-6 rounded-full bg-[#0ea5e9] text-white font-black flex items-center justify-center shrink-0">1</span>
+                  <span className="w-6 h-6 rounded-full bg-[#eab308] text-zinc-950 font-black flex items-center justify-center shrink-0">1</span>
                   <div>
                     <strong className="text-white block">{t.step1}</strong>
-                    <span className="text-slate-400 text-[11px]">Вчитајте сет или пребарајте го компјутерот</span>
+                    <span className="text-zinc-400 text-[11px]">Вчитајте сет или пребарајте го компјутерот</span>
                   </div>
                 </div>
                 <div
                   onClick={() => setActiveView('transfer')}
-                  className="bg-[#102036] border border-[#1f395c] hover:border-slate-600 rounded-xl p-3.5 flex items-center gap-3 text-xs cursor-pointer"
+                  className="bg-[#202226] border border-[#343840] hover:border-zinc-600 rounded-xl p-3.5 flex items-center gap-3 text-xs cursor-pointer"
                 >
-                  <span className="w-6 h-6 rounded-full bg-[#1f395c] text-slate-300 font-bold flex items-center justify-center shrink-0">2</span>
+                  <span className="w-6 h-6 rounded-full bg-[#343840] text-zinc-300 font-bold flex items-center justify-center shrink-0">2</span>
                   <div>
                     <strong className="text-white block">{t.step2}</strong>
-                    <span className="text-slate-400 text-[11px]">{t.step2Sub}</span>
+                    <span className="text-zinc-400 text-[11px]">{t.step2Sub}</span>
                   </div>
                 </div>
                 <div
                   onClick={() => setActiveView('transfer')}
-                  className="bg-[#102036] border border-[#1f395c] hover:border-slate-600 rounded-xl p-3.5 flex items-center gap-3 text-xs cursor-pointer"
+                  className="bg-[#202226] border border-[#343840] hover:border-zinc-600 rounded-xl p-3.5 flex items-center gap-3 text-xs cursor-pointer"
                 >
-                  <span className="w-6 h-6 rounded-full bg-[#1f395c] text-slate-300 font-bold flex items-center justify-center shrink-0">3</span>
+                  <span className="w-6 h-6 rounded-full bg-[#343840] text-zinc-300 font-bold flex items-center justify-center shrink-0">3</span>
                   <div>
                     <strong className="text-white block">{t.step3}</strong>
-                    <span className="text-slate-400 text-[11px]">{t.step3Sub}</span>
+                    <span className="text-zinc-400 text-[11px]">{t.step3Sub}</span>
                   </div>
                 </div>
               </div>
@@ -2559,7 +2656,7 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2.5 text-xs">
                 <button
                   onClick={() => sourceFolderInputRef.current?.click()}
-                  className="px-4 py-2.5 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold rounded-xl flex items-center gap-2 shadow-lg shadow-[#0ea5e9]/25"
+                  className="px-4 py-2.5 bg-[#eab308] hover:bg-[#ca8a04] text-zinc-950 font-bold rounded-xl flex items-center gap-2 shadow-lg shadow-[#eab308]/25"
                 >
                   <Folder className="w-4 h-4" /> Вчитај SET 1 (.SET / .KST)
                 </button>
@@ -2571,28 +2668,28 @@ export default function App() {
                 </button>
                 <button
                   onClick={() => sourceZipInputRef.current?.click()}
-                  className="px-4 py-2.5 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] text-slate-200 font-bold rounded-xl flex items-center gap-2"
+                  className="px-4 py-2.5 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] text-zinc-200 font-bold rounded-xl flex items-center gap-2"
                 >
-                  <Upload className="w-4 h-4 text-[#0ea5e9]" /> Вчитај .ZIP архива
+                  <Upload className="w-4 h-4 text-[#eab308]" /> Вчитај .ZIP архива
                 </button>
                 <button
                   onClick={() => {
                     notify('info', 'Локална режим: Изберете директно преку Google Drive Desktop синхронизираната папка на вашиот компјутер.');
                     sourceFolderInputRef.current?.click();
                   }}
-                  className="px-4 py-2.5 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] text-slate-200 font-semibold rounded-xl flex items-center gap-2"
+                  className="px-4 py-2.5 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] text-zinc-200 font-semibold rounded-xl flex items-center gap-2"
                 >
-                  <Cloud className="w-4 h-4 text-slate-400" /> Google Drive
+                  <Cloud className="w-4 h-4 text-zinc-400" /> Google Drive
                 </button>
                 <button
                   onClick={() => setActiveView('transfer')}
-                  className="px-4 py-2.5 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] text-slate-200 font-semibold rounded-xl flex items-center gap-2"
+                  className="px-4 py-2.5 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] text-zinc-200 font-semibold rounded-xl flex items-center gap-2"
                 >
                   <ArrowRightLeft className="w-4 h-4 text-emerald-400" /> Отвори SET 1 ↔ SET 2 (Лево / Десно)
                 </button>
                 <button
                   onClick={() => setShowCompatModal(true)}
-                  className="px-4 py-2.5 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] text-slate-200 font-semibold rounded-xl"
+                  className="px-4 py-2.5 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] text-zinc-200 font-semibold rounded-xl"
                 >
                   {t.compatibility}
                 </button>
@@ -2600,36 +2697,36 @@ export default function App() {
 
               {/* 3 INFO CARDS */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                <div className="bg-[#102036] border border-[#1f395c] rounded-xl p-4 flex items-start gap-3">
-                  <span className="w-5 h-5 rounded-full bg-[#0ea5e9]/20 text-[#0ea5e9] font-bold flex items-center justify-center shrink-0 text-[11px]">1</span>
+                <div className="bg-[#202226] border border-[#343840] rounded-xl p-4 flex items-start gap-3">
+                  <span className="w-5 h-5 rounded-full bg-[#eab308]/20 text-[#eab308] font-bold flex items-center justify-center shrink-0 text-[11px]">1</span>
                   <div>
                     <strong className="text-white block mb-1">Отвори сет</strong>
-                    <span className="text-slate-400 text-[11px] leading-relaxed">Изберете ја папката на сетот на USB стик или на овој компјутер (или повлечете директно).</span>
+                    <span className="text-zinc-400 text-[11px] leading-relaxed">Изберете ја папката на сетот на USB стик или на овој компјутер (или повлечете директно).</span>
                   </div>
                 </div>
-                <div className="bg-[#102036] border border-[#1f395c] rounded-xl p-4 flex items-start gap-3">
-                  <span className="w-5 h-5 rounded-full bg-[#0ea5e9]/20 text-[#0ea5e9] font-bold flex items-center justify-center shrink-0 text-[11px]">2</span>
+                <div className="bg-[#202226] border border-[#343840] rounded-xl p-4 flex items-start gap-3">
+                  <span className="w-5 h-5 rounded-full bg-[#eab308]/20 text-[#eab308] font-bold flex items-center justify-center shrink-0 text-[11px]">2</span>
                   <div>
                     <strong className="text-white block mb-1">Изберете ги Вашите ритми</strong>
-                    <span className="text-slate-400 text-[11px] leading-relaxed">Подредете ги ритмите и Keyboard Set-овите со влечење (Drag & Drop) меѓу два сета.</span>
+                    <span className="text-zinc-400 text-[11px] leading-relaxed">Подредете ги ритмите и Keyboard Set-овите со влечење (Drag & Drop) меѓу два сета.</span>
                   </div>
                 </div>
-                <div className="bg-[#102036] border border-[#1f395c] rounded-xl p-4 flex items-start gap-3">
-                  <span className="w-5 h-5 rounded-full bg-[#0ea5e9]/20 text-[#0ea5e9] font-bold flex items-center justify-center shrink-0 text-[11px]">3</span>
+                <div className="bg-[#202226] border border-[#343840] rounded-xl p-4 flex items-start gap-3">
+                  <span className="w-5 h-5 rounded-full bg-[#eab308]/20 text-[#eab308] font-bold flex items-center justify-center shrink-0 text-[11px]">3</span>
                   <div>
                     <strong className="text-white block mb-1">Зачувај го новиот сет</strong>
-                    <span className="text-slate-400 text-[11px] leading-relaxed">Зачувајте го новиот сет во .ZIP со реални .STY фајлови и вчитајте го на клавијатурата.</span>
+                    <span className="text-zinc-400 text-[11px] leading-relaxed">Зачувајте го новиот сет во .ZIP со реални .STY фајлови и вчитајте го на клавијатурата.</span>
                   </div>
                 </div>
               </div>
 
               {/* RECENTLY OPENED TABLE (REAL LOCALSTORAGE ONLY) */}
               <div className="flex flex-col gap-2">
-                <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">
+                <span className="text-[11px] font-mono text-zinc-400 uppercase tracking-wider">
                   {t.recentSets} ({recentSets.length})
                 </span>
-                <div className="bg-[#102036] border border-[#1f395c] rounded-xl overflow-hidden text-xs">
-                  <div className="grid grid-cols-12 px-4 py-2.5 bg-[#0a1728] border-b border-[#1f395c] text-[10px] font-mono text-slate-500 uppercase">
+                <div className="bg-[#202226] border border-[#343840] rounded-xl overflow-hidden text-xs">
+                  <div className="grid grid-cols-12 px-4 py-2.5 bg-[#18191c] border-b border-[#343840] text-[10px] font-mono text-zinc-500 uppercase">
                     <span className="col-span-4">СЕТ</span>
                     <span className="col-span-2">МОДЕЛ</span>
                     <span className="col-span-3">СТАВКИ / ГОЛЕМИНА</span>
@@ -2637,24 +2734,24 @@ export default function App() {
                     <span className="col-span-1 text-right">ДЕЈСТВО</span>
                   </div>
                   {recentSets.length === 0 ? (
-                    <div className="px-4 py-6 text-center text-slate-500 text-xs">
+                    <div className="px-4 py-6 text-center text-zinc-500 text-xs">
                       Сè уште нема отворени сетови. Вчитајте .SET папка или .ZIP фајл за да започнете.
                     </div>
                   ) : (
                     recentSets.map((r, i) => (
-                      <div key={i} className="grid grid-cols-12 items-center px-4 py-2.5 border-b border-[#1f395c]/50 last:border-b-0 hover:bg-[#192e4b]/40">
+                      <div key={i} className="grid grid-cols-12 items-center px-4 py-2.5 border-b border-[#343840]/50 last:border-b-0 hover:bg-[#2a2d33]/40">
                         <span className="col-span-4 font-bold text-white truncate pr-2">{r.name}</span>
                         <span className="col-span-2">
-                          <span className="px-2 py-0.5 rounded bg-[#0a1728] border border-[#1f395c] font-mono text-[10px] text-slate-300">{r.model}</span>
+                          <span className="px-2 py-0.5 rounded bg-[#18191c] border border-[#343840] font-mono text-[10px] text-zinc-300">{r.model}</span>
                         </span>
-                        <span className="col-span-3 font-mono text-[11px] text-slate-400">
+                        <span className="col-span-3 font-mono text-[11px] text-zinc-400">
                           {r.stylesCount} ритми · {r.sizeMb} MB
                         </span>
-                        <span className="col-span-2 font-mono text-[11px] text-slate-500 truncate">{r.openedAt}</span>
+                        <span className="col-span-2 font-mono text-[11px] text-zinc-500 truncate">{r.openedAt}</span>
                         <div className="col-span-1 flex items-center justify-end gap-1">
                           <button
                             onClick={() => sourceFolderInputRef.current?.click()}
-                            className="px-2 py-1 rounded bg-[#1f395c] hover:bg-[#0ea5e9] text-white text-[10px] font-bold"
+                            className="px-2 py-1 rounded bg-[#343840] hover:bg-[#eab308] text-zinc-950 text-[10px] font-bold"
                           >
                             Отвори
                           </button>
@@ -2664,7 +2761,7 @@ export default function App() {
                               setRecentSets(filtered);
                               localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(filtered));
                             }}
-                            className="p-1 text-slate-500 hover:text-rose-400"
+                            className="p-1 text-zinc-500 hover:text-rose-400"
                           >
                             <X className="w-3 h-3" />
                           </button>
@@ -2676,15 +2773,15 @@ export default function App() {
               </div>
 
               {/* EXPANDABLE ABOUT PROGRAM */}
-              <div className="border-t border-[#192e4b] pt-3">
+              <div className="border-t border-[#2a2d33] pt-3">
                 <button
                   onClick={() => setShowAboutProgram(v => !v)}
-                  className="text-[11px] font-mono font-bold text-slate-400 hover:text-white flex items-center gap-1.5"
+                  className="text-[11px] font-mono font-bold text-zinc-400 hover:text-white flex items-center gap-1.5"
                 >
                   <span>{showAboutProgram ? '▼' : '▶'} ЗА ПРОГРАМАТА</span>
                 </button>
                 {showAboutProgram && (
-                  <div className="mt-2 bg-[#102036] border border-[#1f395c] rounded-xl p-4 text-xs text-slate-300 leading-relaxed">
+                  <div className="mt-2 bg-[#202226] border border-[#343840] rounded-xl p-4 text-xs text-zinc-300 leading-relaxed">
                     <strong>COCESKI PA SET CONVERTER (Workstation Edition)</strong> е целосно локална апликација за Korg Pa300, Pa600, Pa700, Pa800, Pa900, Pa1000, Pa2X, Pa3X, Pa4X и Pa5X. Поддржува двоен пренос (Drag & Drop), реално бинарно читање на .STY / .PCG / .KMP / .KSF фајлови, GA Нивелатор, GA DK Tuner, GA Sample Manager (WAV извоз), GA Event Editor и GA DrumLab.
                   </div>
                 )}
@@ -2695,37 +2792,37 @@ export default function App() {
 
         {/* ==================== VIEW: DUAL TRANSFER STUDIO ==================== */}
         {activeView === 'transfer' && (
-          <div className="flex-1 flex flex-col min-h-0 bg-[#07111e] overflow-y-auto">
+          <div className="flex-1 flex flex-col min-h-0 bg-[#111214] overflow-y-auto">
             {/* STEPS & TARGET MODEL CARDS */}
             <div className="p-5 pb-3 flex flex-col gap-4">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div
                   onClick={() => sourceFolderInputRef.current?.click()}
-                  className={`bg-[#102036] border rounded-xl p-3 flex items-center gap-3 text-xs cursor-pointer transition-colors ${sourceSet ? 'border-emerald-500/50' : 'border-[#0ea5e9]'}`}
+                  className={`bg-[#202226] border rounded-xl p-3 flex items-center gap-3 text-xs cursor-pointer transition-colors ${sourceSet ? 'border-emerald-500/50' : 'border-[#eab308]'}`}
                 >
-                  <span className={`w-5 h-5 rounded-full font-bold flex items-center justify-center shrink-0 ${sourceSet ? 'bg-emerald-500 text-slate-950' : 'bg-[#0ea5e9] text-white'}`}>
+                  <span className={`w-5 h-5 rounded-full font-bold flex items-center justify-center shrink-0 ${sourceSet ? 'bg-emerald-500 text-zinc-950' : 'bg-[#eab308] text-zinc-950'}`}>
                     {sourceSet ? '✓' : '1'}
                   </span>
                   <div className="min-w-0">
                     <strong className="text-white block">{t.step1}</strong>
-                    <span className="text-slate-400 text-[10px] truncate block">{sourceSet ? sourceSet.setName : t.step1Sub}</span>
+                    <span className="text-zinc-400 text-[10px] truncate block">{sourceSet ? sourceSet.setName : t.step1Sub}</span>
                   </div>
                 </div>
-                <div className="bg-[#102036] border-2 border-[#0ea5e9] rounded-xl p-3 flex items-center gap-3 text-xs shadow">
-                  <span className="w-5 h-5 rounded-full bg-[#0ea5e9] text-white font-bold flex items-center justify-center shrink-0">2</span>
+                <div className="bg-[#202226] border-2 border-[#eab308] rounded-xl p-3 flex items-center gap-3 text-xs shadow">
+                  <span className="w-5 h-5 rounded-full bg-[#eab308] text-zinc-950 font-bold flex items-center justify-center shrink-0">2</span>
                   <div>
                     <strong className="text-white block">{t.step2}</strong>
-                    <span className="text-slate-300 text-[10px]">Korg {targetModel}</span>
+                    <span className="text-zinc-300 text-[10px]">Korg {targetModel}</span>
                   </div>
                 </div>
                 <div
                   onClick={() => handleExportZip()}
-                  className="bg-[#102036] border border-[#1f395c] hover:border-[#0ea5e9]/60 rounded-xl p-3 flex items-center gap-3 text-xs cursor-pointer"
+                  className="bg-[#202226] border border-[#343840] hover:border-[#eab308]/60 rounded-xl p-3 flex items-center gap-3 text-xs cursor-pointer"
                 >
-                  <span className="w-5 h-5 rounded-full bg-[#1f395c] text-slate-300 font-bold flex items-center justify-center shrink-0">3</span>
+                  <span className="w-5 h-5 rounded-full bg-[#343840] text-zinc-300 font-bold flex items-center justify-center shrink-0">3</span>
                   <div>
                     <strong className="text-white block">{t.step3}</strong>
-                    <span className="text-slate-500 text-[10px]">{t.step3Sub}</span>
+                    <span className="text-zinc-500 text-[10px]">{t.step3Sub}</span>
                   </div>
                 </div>
               </div>
@@ -2733,17 +2830,17 @@ export default function App() {
               {/* MODEL CARDS ROW */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-mono font-bold text-slate-400 uppercase tracking-wider">{t.whichModel}</h3>
+                  <h3 className="text-xs font-mono font-bold text-zinc-400 uppercase tracking-wider">{t.whichModel}</h3>
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => sourceFolderInputRef.current?.click()}
-                      className="px-3 py-1 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold text-[11px] rounded-lg flex items-center gap-1.5"
+                      className="px-3 py-1 bg-[#eab308] hover:bg-[#ca8a04] text-zinc-950 font-bold text-[11px] rounded-lg flex items-center gap-1.5"
                     >
                       <Folder className="w-3.5 h-3.5" /> {t.loadFolder}
                     </button>
                     <button
                       onClick={() => sourceZipInputRef.current?.click()}
-                      className="px-3 py-1 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] text-slate-200 font-bold text-[11px] rounded-lg flex items-center gap-1.5"
+                      className="px-3 py-1 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] text-zinc-200 font-bold text-[11px] rounded-lg flex items-center gap-1.5"
                     >
                       <Upload className="w-3.5 h-3.5" /> {t.loadZip}
                     </button>
@@ -2766,15 +2863,15 @@ export default function App() {
                         key={m.id}
                         onClick={() => { setTargetModel(m.id); setTargetRamVariantIdx(0); }}
                         className={`p-3 rounded-xl border cursor-pointer flex flex-col gap-1 transition-all ${
-                          isSelected ? 'bg-[#102036] border-[#0ea5e9] shadow-md ring-1 ring-[#0ea5e9]' : 'bg-[#102036] border-[#1f395c] hover:border-slate-700'
+                          isSelected ? 'bg-[#202226] border-[#eab308] shadow-md ring-1 ring-[#eab308]' : 'bg-[#202226] border-[#343840] hover:border-zinc-700'
                         }`}
                       >
                         <div className="flex items-center justify-between">
                           <span className="font-bold text-xs text-white">{m.name}</span>
-                          <span className="text-[9px] font-mono text-slate-400">{m.id}</span>
+                          <span className="text-[9px] font-mono text-zinc-400">{m.id}</span>
                         </div>
-                        <span className="text-[10px] font-mono text-[#0ea5e9] font-semibold">{m.ramLabel}</span>
-                        <span className={`text-[9px] truncate ${!sourceSet ? 'text-slate-500' : m.id === sourceModel ? 'text-slate-400' : fits ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        <span className="text-[10px] font-mono text-[#eab308] font-semibold">{m.ramLabel}</span>
+                        <span className={`text-[9px] truncate ${!sourceSet ? 'text-zinc-500' : m.id === sourceModel ? 'text-zinc-400' : fits ? 'text-emerald-400' : 'text-amber-400'}`}>
                           {warnText}
                         </span>
                       </div>
@@ -2785,24 +2882,24 @@ export default function App() {
             </div>
 
             {/* CONTROLS ROW */}
-            <div className="px-5 py-2.5 bg-[#0a1728] border-y border-[#1f395c] flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="px-5 py-2.5 bg-[#18191c] border-y border-[#343840] flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-3 flex-wrap">
                 <div className="flex flex-col gap-0.5">
-                  <span className="text-[9px] font-mono text-slate-500 uppercase">ПРЕНЕСИ НА МОДЕЛ</span>
+                  <span className="text-[9px] font-mono text-zinc-500 uppercase">ПРЕНЕСИ НА МОДЕЛ</span>
                   <select
                     value={targetModel}
                     onChange={e => { setTargetModel(e.target.value); setTargetRamVariantIdx(0); }}
-                    className="bg-[#102036] border border-[#1f395c] rounded px-2.5 py-1 font-bold text-white"
+                    className="bg-[#202226] border border-[#343840] rounded px-2.5 py-1 font-bold text-white"
                   >
                     {KORG_MODELS.map(m => <option key={m.id} value={m.id}>Korg {m.name}</option>)}
                   </select>
                 </div>
                 <div className="flex flex-col gap-0.5">
-                  <span className="text-[9px] font-mono text-slate-500 uppercase">РАМ НА ЦЕЛНАТА КЛАВИЈАТУРА</span>
+                  <span className="text-[9px] font-mono text-zinc-500 uppercase">РАМ НА ЦЕЛНАТА КЛАВИЈАТУРА</span>
                   <select
                     value={targetRamVariantIdx}
                     onChange={e => setTargetRamVariantIdx(parseInt(e.target.value, 10))}
-                    className="bg-[#102036] border border-[#1f395c] rounded px-2.5 py-1 font-bold text-white"
+                    className="bg-[#202226] border border-[#343840] rounded px-2.5 py-1 font-bold text-white"
                   >
                     {currentTargetModelSpec.ramVariants.map((rv, idx) => (
                       <option key={idx} value={idx}>{rv.label}</option>
@@ -2811,7 +2908,7 @@ export default function App() {
                 </div>
                 <button
                   onClick={() => setShowCompatModal(true)}
-                  className="px-3 py-1.5 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] rounded text-slate-300 font-semibold mt-3"
+                  className="px-3 py-1.5 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] rounded text-zinc-300 font-semibold mt-3"
                 >
                   {t.compatibility}
                 </button>
@@ -2822,28 +2919,28 @@ export default function App() {
                   <input type="checkbox" checked={optPreserveOriginalBanks} onChange={e => setOptPreserveOriginalBanks(e.target.checked)} className="accent-emerald-500" />
                   <span>1:1 Оригинални банки (User 1 ➔ User 1, Favorite 2 ➔ Favorite 2)</span>
                 </label>
-                <label className="flex items-center gap-1.5 text-slate-200 font-semibold cursor-pointer text-[11px]" title="При влечење на ритам, автоматски ги префрла и неговите семплови, PCG звуци, Keyboard Set-ови и подесувања">
-                  <input type="checkbox" checked={optAutoCopySounds} onChange={e => setOptAutoCopySounds(e.target.checked)} className="accent-[#0ea5e9]" />
+                <label className="flex items-center gap-1.5 text-zinc-200 font-semibold cursor-pointer text-[11px]" title="При влечење на ритам, автоматски ги префрла и неговите семплови, PCG звуци, Keyboard Set-ови и подесувања">
+                  <input type="checkbox" checked={optAutoCopySounds} onChange={e => setOptAutoCopySounds(e.target.checked)} className="accent-[#eab308]" />
                   <span>Автоматски префрли сè со стилот (семплови, PCG, KBS и подесувања)</span>
                 </label>
-                <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer text-[11px]">
-                  <input type="checkbox" checked={optKeepTempo} onChange={e => setOptKeepTempo(e.target.checked)} className="accent-[#0ea5e9]" />
+                <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer text-[11px]">
+                  <input type="checkbox" checked={optKeepTempo} onChange={e => setOptKeepTempo(e.target.checked)} className="accent-[#eab308]" />
                   <span>Keep Tempo</span>
                 </label>
-                <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer text-[11px]">
-                  <input type="checkbox" checked={optTranslateSounds} onChange={e => setOptTranslateSounds(e.target.checked)} className="accent-[#0ea5e9]" />
+                <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer text-[11px]">
+                  <input type="checkbox" checked={optTranslateSounds} onChange={e => setOptTranslateSounds(e.target.checked)} className="accent-[#eab308]" />
                   <span>Translate Sounds</span>
                 </label>
-                <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer text-[11px]">
-                  <input type="checkbox" checked={optTranslateDrumKit} onChange={e => setOptTranslateDrumKit(e.target.checked)} className="accent-[#0ea5e9]" />
+                <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer text-[11px]">
+                  <input type="checkbox" checked={optTranslateDrumKit} onChange={e => setOptTranslateDrumKit(e.target.checked)} className="accent-[#eab308]" />
                   <span>DrumKit</span>
                 </label>
-                <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer text-[11px]">
-                  <input type="checkbox" checked={optOverwrite} onChange={e => setOptOverwrite(e.target.checked)} className="accent-[#0ea5e9]" />
+                <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer text-[11px]">
+                  <input type="checkbox" checked={optOverwrite} onChange={e => setOptOverwrite(e.target.checked)} className="accent-[#eab308]" />
                   <span>Overwrite</span>
                 </label>
 
-                <div className={`px-2.5 py-1 rounded border font-mono text-[11px] ${isTargetRamExceeded ? 'bg-rose-950/60 border-rose-500 text-rose-300' : 'bg-[#102036] border-[#1f395c] text-slate-300'}`}>
+                <div className={`px-2.5 py-1 rounded border font-mono text-[11px] ${isTargetRamExceeded ? 'bg-rose-950/60 border-rose-500 text-rose-300' : 'bg-[#202226] border-[#343840] text-zinc-300'}`}>
                   RAM: <strong>{targetRamUsedMb.toFixed(1)}</strong> / {currentTargetRamLimitMb} MB
                 </div>
 
@@ -2857,7 +2954,7 @@ export default function App() {
 
                 <button
                   onClick={handleGaMagic}
-                  className="px-3.5 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold rounded-lg shadow text-xs"
+                  className="px-3.5 py-1.5 bg-gradient-to-r from-purple-600 to-amber-600 hover:from-purple-500 hover:to-amber-500 text-white font-bold rounded-lg shadow text-xs"
                 >
                   GA MAGIC
                 </button>
@@ -2865,44 +2962,44 @@ export default function App() {
             </div>
 
             {/* DUAL SET 1 (LEFT) vs SET 2 (RIGHT) OVERVIEW & QUICK LOAD BAR */}
-            <div className="px-5 py-2.5 bg-[#0a1728]/70 border-b border-[#1f395c] grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
-              <div className="bg-[#102036] border border-[#0ea5e9]/40 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
+            <div className="px-5 py-2.5 bg-[#18191c]/70 border-b border-[#343840] grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+              <div className="bg-[#202226] border border-[#eab308]/40 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="px-1.5 py-0.5 rounded bg-[#0ea5e9]/20 text-[#0ea5e9] font-mono text-[10px] font-bold">SET 1 (ЛЕВО)</span>
+                    <span className="px-1.5 py-0.5 rounded bg-[#eab308]/20 text-[#eab308] font-mono text-[10px] font-bold">SET 1 (ЛЕВО)</span>
                     <strong className="text-white truncate">{sourceSet ? sourceSet.setName : 'Нема вчитан SET 1'}</strong>
                   </div>
-                  <div className="flex flex-wrap gap-2.5 text-[10px] font-mono text-slate-400 mt-1">
+                  <div className="flex flex-wrap gap-2.5 text-[10px] font-mono text-zinc-400 mt-1">
                     <span>Style: <strong className="text-white">{sourceSet?.styles.length || 0}</strong></span>
                     <span>KBS: <strong className="text-white">{sourceSet?.performances.length || 0}</strong></span>
                     <span>PCG: <strong className="text-white">{sourcePcgSounds.length}</strong></span>
                     <span>Семплови: <strong className="text-white">{sourceSamples.length}</strong></span>
-                    <span className="text-[#0ea5e9]">{sourceSizeMb.toFixed(1)} MB</span>
+                    <span className="text-[#eab308]">{sourceSizeMb.toFixed(1)} MB</span>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     onClick={() => sourceFolderInputRef.current?.click()}
-                    className="px-2.5 py-1.5 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold text-[11px] rounded-lg flex items-center gap-1"
+                    className="px-2.5 py-1.5 bg-[#eab308] hover:bg-[#ca8a04] text-zinc-950 font-bold text-[11px] rounded-lg flex items-center gap-1"
                   >
                     <Folder className="w-3 h-3" /> SET 1
                   </button>
                   <button
                     onClick={() => sourceZipInputRef.current?.click()}
-                    className="px-2.5 py-1.5 bg-[#0a1728] hover:bg-[#192e4b] border border-[#1f395c] text-slate-200 font-bold text-[11px] rounded-lg flex items-center gap-1"
+                    className="px-2.5 py-1.5 bg-[#18191c] hover:bg-[#2a2d33] border border-[#343840] text-zinc-200 font-bold text-[11px] rounded-lg flex items-center gap-1"
                   >
                     <Upload className="w-3 h-3" /> .ZIP
                   </button>
                 </div>
               </div>
 
-              <div className="bg-[#102036] border border-emerald-500/40 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
+              <div className="bg-[#202226] border border-emerald-500/40 rounded-xl px-3.5 py-2 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-mono text-[10px] font-bold">SET 2 (ДЕСНО)</span>
                     <strong className="text-white truncate">{targetSet ? targetSet.setName : `Нов сет (Korg ${targetModel})`}</strong>
                   </div>
-                  <div className="flex flex-wrap gap-2.5 text-[10px] font-mono text-slate-400 mt-1">
+                  <div className="flex flex-wrap gap-2.5 text-[10px] font-mono text-zinc-400 mt-1">
                     <span>Style: <strong className="text-white">{targetAllTransferredStyles.length}</strong></span>
                     <span>KBS: <strong className="text-white">{targetPerformances.length}</strong></span>
                     <span>PCG: <strong className="text-white">{targetPcgSounds.length}</strong></span>
@@ -2919,13 +3016,13 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => targetZipInputRef.current?.click()}
-                    className="px-2.5 py-1.5 bg-[#0a1728] hover:bg-[#192e4b] border border-[#1f395c] text-slate-200 font-bold text-[11px] rounded-lg flex items-center gap-1"
+                    className="px-2.5 py-1.5 bg-[#18191c] hover:bg-[#2a2d33] border border-[#343840] text-zinc-200 font-bold text-[11px] rounded-lg flex items-center gap-1"
                   >
                     <Upload className="w-3 h-3" /> .ZIP
                   </button>
                   <button
                     onClick={handleClearTarget}
-                    className="px-2 py-1.5 bg-[#0a1728] hover:bg-rose-950/60 border border-[#1f395c] rounded-lg text-slate-300 hover:text-rose-300 text-[11px]"
+                    className="px-2 py-1.5 bg-[#18191c] hover:bg-rose-950/60 border border-[#343840] rounded-lg text-zinc-300 hover:text-rose-300 text-[11px]"
                     title={t.clearTarget}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -2935,7 +3032,7 @@ export default function App() {
             </div>
 
             {/* TABS BAR */}
-            <div className="px-5 py-2 bg-[#0a1728] border-b border-[#1f395c] flex flex-wrap items-center gap-2 text-xs">
+            <div className="px-5 py-2 bg-[#18191c] border-b border-[#343840] flex flex-wrap items-center gap-2 text-xs">
               {[
                 { id: 'styles', label: `Style / Ритми (${sourceSet?.styles.length || 0} ➔ ${targetAllTransferredStyles.length})` },
                 { id: 'kbs', label: `Keyboard Set (${sourceSet?.performances.length || 0} ➔ ${targetPerformances.length})` },
@@ -2946,7 +3043,7 @@ export default function App() {
                 <button
                   key={tab.id}
                   onClick={() => setCenterTab(tab.id as any)}
-                  className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${centerTab === tab.id ? 'bg-[#0ea5e9] text-white font-bold shadow' : 'hover:bg-[#102036] text-slate-400'}`}
+                  className={`px-3 py-1.5 rounded-lg font-semibold transition-colors ${centerTab === tab.id ? 'bg-[#eab308] text-zinc-950 font-bold shadow' : 'hover:bg-[#202226] text-zinc-400'}`}
                 >
                   {tab.label}
                 </button>
@@ -2954,13 +3051,13 @@ export default function App() {
 
               <div className="ml-auto flex items-center gap-2">
                 <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-[#0ea5e9] absolute left-2.5 top-2" />
+                  <Search className="w-3.5 h-3.5 text-[#eab308] absolute left-2.5 top-2" />
                   <input
                     type="text"
                     placeholder="Пребарај во SET 1 (Лево)..."
                     value={sourceSearch}
                     onChange={e => setSourceSearch(e.target.value)}
-                    className="bg-[#102036] border border-[#1f395c] rounded-lg pl-8 pr-2.5 py-1 text-xs text-white focus:outline-none focus:border-[#0ea5e9] w-44"
+                    className="bg-[#202226] border border-[#343840] rounded-lg pl-8 pr-2.5 py-1 text-xs text-white focus:outline-none focus:border-[#eab308] w-44"
                   />
                 </div>
                 <div className="relative">
@@ -2970,7 +3067,7 @@ export default function App() {
                     placeholder="Пребарај во SET 2 (Десно)..."
                     value={targetSearch}
                     onChange={e => setTargetSearch(e.target.value)}
-                    className="bg-[#102036] border border-[#1f395c] rounded-lg pl-8 pr-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-400 w-44"
+                    className="bg-[#202226] border border-[#343840] rounded-lg pl-8 pr-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-400 w-44"
                   />
                 </div>
               </div>
@@ -2986,11 +3083,11 @@ export default function App() {
                 <div
                   onDragOver={e => e.preventDefault()}
                   onDrop={e => handlePanelFileDrop(e, 'left')}
-                  className="lg:col-span-5 bg-[#102036] border border-[#1f395c] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
+                  className="lg:col-span-5 bg-[#202226] border border-[#343840] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
                 >
-                  <div className="flex items-center justify-between border-b border-[#1f395c] pb-2.5 gap-2">
+                  <div className="flex items-center justify-between border-b border-[#343840] pb-2.5 gap-2">
                     <div className="min-w-0">
-                      <span className="text-[10px] font-mono text-[#0ea5e9] uppercase tracking-widest block">{t.sourceSet}</span>
+                      <span className="text-[10px] font-mono text-[#eab308] uppercase tracking-widest block">{t.sourceSet}</span>
                       <h3 className="text-xs font-bold text-white truncate">
                         {sourceSet ? `${sourceSet.setName} (${sourceSet.styles.length} ритми)` : 'Нема вчитано сет'}
                       </h3>
@@ -2998,13 +3095,13 @@ export default function App() {
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         onClick={() => sourceFolderInputRef.current?.click()}
-                        className="px-2.5 py-1 bg-[#0ea5e9]/20 hover:bg-[#0ea5e9]/30 text-[#0ea5e9] border border-[#0ea5e9]/40 text-[11px] font-bold rounded-lg flex items-center gap-1"
+                        className="px-2.5 py-1 bg-[#eab308]/20 hover:bg-[#eab308]/30 text-[#eab308] border border-[#eab308]/40 text-[11px] font-bold rounded-lg flex items-center gap-1"
                       >
                         <Folder className="w-3 h-3" /> .SET
                       </button>
                       <button
                         onClick={() => sourceZipInputRef.current?.click()}
-                        className="px-2.5 py-1 bg-[#0a1728] hover:bg-[#192e4b] text-slate-200 border border-[#1f395c] text-[11px] font-bold rounded-lg flex items-center gap-1"
+                        className="px-2.5 py-1 bg-[#18191c] hover:bg-[#2a2d33] text-zinc-200 border border-[#343840] text-[11px] font-bold rounded-lg flex items-center gap-1"
                       >
                         <Upload className="w-3 h-3" /> .ZIP
                       </button>
@@ -3014,11 +3111,11 @@ export default function App() {
                   {sourceSet ? (
                     <div className="flex gap-3 flex-1 min-h-0">
                       {/* SOURCE BANKS SIDEBAR */}
-                      <div className="w-36 bg-[#0a1728] border-r border-[#1f395c] overflow-y-auto max-h-[430px] flex flex-col gap-1 pr-1 shrink-0">
+                      <div className="w-36 bg-[#18191c] border-r border-[#343840] overflow-y-auto max-h-[430px] flex flex-col gap-1 pr-1 shrink-0">
                         <button
                           onClick={() => setSelectedSourceBank('ALL')}
                           className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${
-                            selectedSourceBank === 'ALL' ? 'bg-[#0ea5e9] text-white' : 'text-slate-300 hover:bg-[#102036]'
+                            selectedSourceBank === 'ALL' ? 'bg-[#eab308] text-zinc-950' : 'text-zinc-300 hover:bg-[#202226]'
                           }`}
                         >
                           <span className="truncate">{t.allRhythms}</span>
@@ -3029,7 +3126,7 @@ export default function App() {
                             key={b.name}
                             onClick={() => setSelectedSourceBank(b.name)}
                             className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${
-                              selectedSourceBank === b.name ? 'bg-[#0ea5e9] text-white' : 'text-slate-400 hover:bg-[#102036] hover:text-white'
+                              selectedSourceBank === b.name ? 'bg-[#eab308] text-zinc-950' : 'text-zinc-400 hover:bg-[#202226] hover:text-zinc-950'
                             }`}
                           >
                             <span className="truncate">{b.name}</span>
@@ -3040,7 +3137,7 @@ export default function App() {
 
                       {/* SOURCE STYLES LIST */}
                       <div className="flex-1 flex flex-col gap-1.5 max-h-[430px] overflow-y-auto pr-1">
-                        <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 pb-1.5 border-b border-[#1f395c] sticky top-0 bg-[#102036] z-10">
+                        <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400 pb-1.5 border-b border-[#343840] sticky top-0 bg-[#202226] z-10">
                           <label className="flex items-center gap-1.5 cursor-pointer text-white">
                             <input
                               type="checkbox"
@@ -3052,7 +3149,7 @@ export default function App() {
                                   setSelectedSourceIds(new Set());
                                 }
                               }}
-                              className="accent-[#0ea5e9]"
+                              className="accent-[#eab308]"
                             />
                             <span>{selectedSourceBank === 'ALL' ? t.allRhythms : selectedSourceBank} ({filteredSourceStyles.length})</span>
                           </label>
@@ -3060,7 +3157,7 @@ export default function App() {
                         </div>
 
                         {filteredSourceStyles.length === 0 ? (
-                          <div className="py-12 text-center text-xs text-slate-500 font-mono">Нема ритми во оваа банка.</div>
+                          <div className="py-12 text-center text-xs text-zinc-500 font-mono">Нема ритми во оваа банка.</div>
                         ) : (
                           filteredSourceStyles.map((item, idx) => {
                             const isChecked = selectedSourceIds.has(item.id);
@@ -3070,7 +3167,7 @@ export default function App() {
                                 draggable
                                 onDragStart={() => setDraggedStyle(item)}
                                 className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing transition-all text-xs ${
-                                  isChecked ? 'bg-[#0ea5e9]/15 border-[#0ea5e9]' : 'bg-[#0a1728] border-[#1f395c] hover:border-[#0ea5e9]/60'
+                                  isChecked ? 'bg-[#eab308]/15 border-[#eab308]' : 'bg-[#18191c] border-[#343840] hover:border-[#eab308]/60'
                                 }`}
                               >
                                 <div className="flex items-center gap-2 min-w-0">
@@ -3085,12 +3182,12 @@ export default function App() {
                                         return next;
                                       });
                                     }}
-                                    className="accent-[#0ea5e9] shrink-0"
+                                    className="accent-[#eab308] shrink-0"
                                   />
-                                  <span className="font-mono text-[10px] text-slate-500 w-5 shrink-0">{idx + 1}</span>
+                                  <span className="font-mono text-[10px] text-zinc-500 w-5 shrink-0">{idx + 1}</span>
                                   <div className="min-w-0" onClick={() => setInspectStyle(item)}>
-                                    <span className="font-bold text-white block truncate cursor-pointer hover:text-[#0ea5e9]">{item.name}</span>
-                                    <span className="text-[10px] font-mono text-slate-400">
+                                    <span className="font-bold text-white block truncate cursor-pointer hover:text-[#eab308]">{item.name}</span>
+                                    <span className="text-[10px] font-mono text-zinc-400">
                                       {item.parseStatus === 'error' ? (
                                         <span className="text-rose-400">Cannot parse · {(item.fileSize / 1024).toFixed(1)} KB</span>
                                       ) : (
@@ -3113,14 +3210,14 @@ export default function App() {
                                   </button>
                                   <button
                                     onClick={() => setInspectStyle(item)}
-                                    className="p-1.5 rounded bg-[#102036] hover:bg-[#1f395c] text-slate-300"
+                                    className="p-1.5 rounded bg-[#202226] hover:bg-[#343840] text-zinc-300"
                                     title="Детали и Hex Dump"
                                   >
                                     <Eye className="w-3 h-3" />
                                   </button>
                                   <button
                                     onClick={() => transferStylesIntoTarget([item], selectedTargetBank)}
-                                    className="p-1.5 rounded bg-[#0ea5e9]/20 hover:bg-[#0ea5e9] text-[#0ea5e9] hover:text-white"
+                                    className="p-1.5 rounded bg-[#eab308]/20 hover:bg-[#eab308] text-[#eab308] hover:text-zinc-950"
                                     title="Пренеси во целна банка"
                                   >
                                     <ChevronRight className="w-3 h-3" />
@@ -3133,30 +3230,30 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    <div className="flex-1 flex flex-col items-center justify-center text-center gap-4 border border-dashed border-[#1f395c] rounded-xl p-6 bg-[#0a1728]/60">
-                      <Folder className="w-10 h-10 text-[#0ea5e9]" />
-                      <p className="text-xs text-slate-300 max-w-xs">{t.emptySource}</p>
+                    <div className="flex-1 flex flex-col items-center justify-center text-center gap-4 border border-dashed border-[#343840] rounded-xl p-6 bg-[#18191c]/60">
+                      <Folder className="w-10 h-10 text-[#eab308]" />
+                      <p className="text-xs text-zinc-300 max-w-xs">{t.emptySource}</p>
                       <div className="flex items-center gap-2">
                         <button
                           onClick={() => sourceFolderInputRef.current?.click()}
-                          className="px-4 py-2 rounded-lg bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold text-xs flex items-center gap-1.5"
+                          className="px-4 py-2 rounded-lg bg-[#eab308] hover:bg-[#ca8a04] text-zinc-950 font-bold text-xs flex items-center gap-1.5"
                         >
                           <Folder className="w-3.5 h-3.5" /> {t.loadFolder}
                         </button>
                         <button
                           onClick={() => sourceZipInputRef.current?.click()}
-                          className="px-4 py-2 rounded-lg bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] text-slate-200 font-bold text-xs flex items-center gap-1.5"
+                          className="px-4 py-2 rounded-lg bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] text-zinc-200 font-bold text-xs flex items-center gap-1.5"
                         >
                           <Upload className="w-3.5 h-3.5" /> {t.loadZip}
                         </button>
                       </div>
 
                       {recentSets.length > 0 && (
-                        <div className="w-full max-w-sm mt-2 text-left border-t border-[#1f395c] pt-3">
-                          <span className="text-[10px] font-mono text-slate-500 uppercase block mb-1.5">{t.recentSets} ({recentSets.length})</span>
+                        <div className="w-full max-w-sm mt-2 text-left border-t border-[#343840] pt-3">
+                          <span className="text-[10px] font-mono text-zinc-500 uppercase block mb-1.5">{t.recentSets} ({recentSets.length})</span>
                           {recentSets.slice(0, 3).map((r, i) => (
-                            <div key={i} className="flex items-center justify-between text-[11px] py-1 text-slate-400">
-                              <span className="truncate font-semibold text-slate-200">{r.name}</span>
+                            <div key={i} className="flex items-center justify-between text-[11px] py-1 text-zinc-400">
+                              <span className="truncate font-semibold text-zinc-200">{r.name}</span>
                               <span className="font-mono">{r.model} · {r.stylesCount} sty</span>
                             </div>
                           ))}
@@ -3171,7 +3268,7 @@ export default function App() {
                   <button
                     onClick={handleTransferSelected}
                     disabled={!sourceSet || selectedSourceIds.size === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#0ea5e9] hover:bg-[#0284c7] disabled:opacity-40 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#eab308] hover:bg-[#ca8a04] disabled:opacity-40 text-zinc-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow"
                     title={t.transferSelected}
                   >
                     <span>&gt;</span>
@@ -3180,10 +3277,10 @@ export default function App() {
                   <button
                     onClick={handleTransferAllVisible}
                     disabled={!sourceSet || filteredSourceStyles.length === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] disabled:opacity-40 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] disabled:opacity-40 text-zinc-200 font-bold text-xs flex items-center justify-center gap-1.5"
                     title={selectedSourceBank === 'ALL' ? 'Пренеси го целиот сет 100% (сите банки, семплови, PCG, KBS и PAD)' : t.transferAll}
                   >
-                    <ChevronsRight className="w-4 h-4 text-[#0ea5e9]" />
+                    <ChevronsRight className="w-4 h-4 text-[#eab308]" />
                     <span className="hidden xl:inline text-[10px]">Сите</span>
                   </button>
                   <button
@@ -3195,11 +3292,11 @@ export default function App() {
                     <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                     <span className="hidden xl:inline">Цел сет 100%</span>
                   </button>
-                  <div className="h-[1px] w-12 bg-[#1f395c] my-1 hidden lg:block"></div>
+                  <div className="h-[1px] w-12 bg-[#343840] my-1 hidden lg:block"></div>
                   <button
                     onClick={handleRemoveSelectedTarget}
                     disabled={selectedTargetSlotRefs.size === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-rose-950/60 border border-[#1f395c] disabled:opacity-40 text-slate-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-rose-950/60 border border-[#343840] disabled:opacity-40 text-zinc-300 font-bold text-xs flex items-center justify-center gap-1.5"
                     title="Отстрани избрани од десно"
                   >
                     <ChevronLeft className="w-4 h-4 text-rose-400" />
@@ -3207,7 +3304,7 @@ export default function App() {
                   </button>
                   <button
                     onClick={handleClearTarget}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-rose-950/60 border border-[#1f395c] text-slate-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-rose-950/60 border border-[#343840] text-zinc-300 font-bold text-xs flex items-center justify-center gap-1.5"
                     title={t.clearTarget}
                   >
                     <ChevronsLeft className="w-4 h-4 text-rose-400" />
@@ -3227,9 +3324,9 @@ export default function App() {
                       handlePanelFileDrop(e, 'right');
                     }
                   }}
-                  className="lg:col-span-5 bg-[#102036] border border-[#1f395c] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
+                  className="lg:col-span-5 bg-[#202226] border border-[#343840] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
                 >
-                  <div className="flex items-center justify-between border-b border-[#1f395c] pb-2.5 gap-2">
+                  <div className="flex items-center justify-between border-b border-[#343840] pb-2.5 gap-2">
                     <div className="min-w-0">
                       <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-widest block">{t.targetSet}</span>
                       <h3 className="text-xs font-bold text-white truncate">
@@ -3245,7 +3342,7 @@ export default function App() {
                       </button>
                       <button
                         onClick={() => targetZipInputRef.current?.click()}
-                        className="px-2.5 py-1 bg-[#0a1728] hover:bg-[#192e4b] text-slate-200 border border-[#1f395c] text-[11px] font-bold rounded-lg flex items-center gap-1"
+                        className="px-2.5 py-1 bg-[#18191c] hover:bg-[#2a2d33] text-zinc-200 border border-[#343840] text-[11px] font-bold rounded-lg flex items-center gap-1"
                       >
                         <Upload className="w-3 h-3" /> .ZIP
                       </button>
@@ -3254,11 +3351,11 @@ export default function App() {
 
                   <div className="flex gap-3 flex-1 min-h-0">
                     {/* TARGET USER / FAVORITE BANKS SIDEBAR */}
-                    <div className="w-36 bg-[#0a1728] border-r border-[#1f395c] overflow-y-auto max-h-[430px] flex flex-col gap-1 pr-1 shrink-0">
+                    <div className="w-36 bg-[#18191c] border-r border-[#343840] overflow-y-auto max-h-[430px] flex flex-col gap-1 pr-1 shrink-0">
                       <button
                         onClick={() => setSelectedTargetBank('ALL_TARGET')}
                         className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${
-                          selectedTargetBank === 'ALL_TARGET' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:bg-[#102036]'
+                          selectedTargetBank === 'ALL_TARGET' ? 'bg-emerald-600 text-white' : 'text-zinc-300 hover:bg-[#202226]'
                         }`}
                       >
                         <span className="truncate">{t.allRhythms}</span>
@@ -3269,7 +3366,7 @@ export default function App() {
                           key={tb.name}
                           onClick={() => setSelectedTargetBank(tb.name)}
                           className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${
-                            selectedTargetBank === tb.name ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:bg-[#102036] hover:text-white'
+                            selectedTargetBank === tb.name ? 'bg-emerald-600 text-white' : 'text-zinc-400 hover:bg-[#202226] hover:text-white'
                           }`}
                         >
                           <span className="truncate">{tb.name}</span>
@@ -3280,29 +3377,29 @@ export default function App() {
 
                     {/* TARGET SLOTS GRID (1..48 with P1-P6) */}
                     <div className="flex-1 flex flex-col gap-2 max-h-[430px] overflow-y-auto pr-1">
-                      <div className="flex items-center justify-between text-[11px] font-mono text-white pb-1.5 border-b border-[#1f395c] sticky top-0 bg-[#102036] z-10 gap-2">
+                      <div className="flex items-center justify-between text-[11px] font-mono text-white pb-1.5 border-b border-[#343840] sticky top-0 bg-[#202226] z-10 gap-2">
                         <span>{selectedTargetBank === 'ALL_TARGET' ? t.allRhythms : selectedTargetBank}</span>
                         <input
                           type="text"
                           placeholder={t.searchPlaceholder}
                           value={targetSearch}
                           onChange={e => setTargetSearch(e.target.value)}
-                          className="bg-[#0a1728] border border-[#1f395c] rounded px-2 py-0.5 text-[10px] text-white w-28"
+                          className="bg-[#18191c] border border-[#343840] rounded px-2 py-0.5 text-[10px] text-white w-28"
                         />
                       </div>
 
                       {selectedTargetBank === 'ALL_TARGET' ? (
                         targetAllTransferredStyles.length === 0 ? (
-                          <div className="py-12 text-center text-xs text-slate-500 font-mono">{t.emptyTarget}</div>
+                          <div className="py-12 text-center text-xs text-zinc-500 font-mono">{t.emptyTarget}</div>
                         ) : (
                           <div className="flex flex-col gap-1.5">
                             {targetAllTransferredStyles
                               .filter(item => !targetSearch || item.style.name.toLowerCase().includes(targetSearch.toLowerCase()))
                               .map(({ bank, slotIdx, style }) => (
-                                <div key={`${bank}_${slotIdx}`} className="p-2 rounded-lg bg-[#0a1728] border border-emerald-500/30 flex items-center justify-between text-xs">
+                                <div key={`${bank}_${slotIdx}`} className="p-2 rounded-lg bg-[#18191c] border border-emerald-500/30 flex items-center justify-between text-xs">
                                   <div className="min-w-0">
                                     <span className="font-bold text-white block truncate">{style.name}</span>
-                                    <span className="text-[10px] font-mono text-slate-400">{bank} #{slotIdx + 1} · {(style.fileSize / 1024).toFixed(1)} KB</span>
+                                    <span className="text-[10px] font-mono text-zinc-400">{bank} #{slotIdx + 1} · {(style.fileSize / 1024).toFixed(1)} KB</span>
                                   </div>
                                   <div className="flex items-center gap-1 shrink-0">
                                     <button
@@ -3316,7 +3413,7 @@ export default function App() {
                                     >
                                       {auditionPlaying && auditionStyleRef?.id === style.id ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                                     </button>
-                                    <button onClick={() => setInspectStyle(style)} className="p-1 text-slate-400 hover:text-white"><Eye className="w-3.5 h-3.5" /></button>
+                                    <button onClick={() => setInspectStyle(style)} className="p-1 text-zinc-400 hover:text-white"><Eye className="w-3.5 h-3.5" /></button>
                                   </div>
                                 </div>
                               ))}
@@ -3347,9 +3444,9 @@ export default function App() {
                                 className={`p-2.5 rounded-xl border text-xs flex flex-col gap-1.5 transition-all ${
                                   slotData
                                     ? isSelected
-                                      ? 'bg-[#0ea5e9]/15 border-[#0ea5e9] text-white'
-                                      : 'bg-[#0a1728] border-[#0ea5e9]/60 text-white cursor-pointer'
-                                    : 'bg-[#0a1728]/40 border-dashed border-[#1f395c] text-slate-500 hover:border-slate-500'
+                                      ? 'bg-[#eab308]/15 border-[#eab308] text-white'
+                                      : 'bg-[#18191c] border-[#eab308]/60 text-white cursor-pointer'
+                                    : 'bg-[#18191c]/40 border-dashed border-[#343840] text-zinc-500 hover:border-zinc-500'
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-1">
@@ -3372,7 +3469,7 @@ export default function App() {
                                       </button>
                                       <button
                                         onClick={e => { e.stopPropagation(); setInspectStyle(slotData); }}
-                                        className="text-slate-400 hover:text-white"
+                                        className="text-zinc-400 hover:text-white"
                                       >
                                         <Eye className="w-3 h-3" />
                                       </button>
@@ -3385,7 +3482,7 @@ export default function App() {
                                             return { ...prev, [selectedTargetBank]: updated };
                                           });
                                         }}
-                                        className="text-slate-500 hover:text-rose-400"
+                                        className="text-zinc-500 hover:text-rose-400"
                                       >
                                         <X className="w-3 h-3" />
                                       </button>
@@ -3393,11 +3490,11 @@ export default function App() {
                                   )}
                                 </div>
 
-                                <div className="flex items-center gap-1 pt-1 border-t border-[#1f395c]/50 flex-wrap">
+                                <div className="flex items-center gap-1 pt-1 border-t border-[#343840]/50 flex-wrap">
                                   {['P1', 'P2', 'P3', 'P4', 'P5', 'P6'].map(p => (
                                     <span
                                       key={p}
-                                      className={`text-[8px] font-mono px-1 rounded ${slotData ? 'bg-[#0ea5e9]/20 text-[#0ea5e9]' : 'bg-[#1f395c] text-slate-500'}`}
+                                      className={`text-[8px] font-mono px-1 rounded ${slotData ? 'bg-[#eab308]/20 text-[#eab308]' : 'bg-[#343840] text-zinc-500'}`}
                                     >
                                       {p}
                                     </span>
@@ -3428,32 +3525,32 @@ export default function App() {
                 <div
                   onDragOver={e => e.preventDefault()}
                   onDrop={e => handlePanelFileDrop(e, 'left')}
-                  className="lg:col-span-5 bg-[#102036] border border-[#1f395c] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
+                  className="lg:col-span-5 bg-[#202226] border border-[#343840] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
                 >
-                  <div className="flex items-center justify-between border-b border-[#1f395c] pb-2.5 gap-2">
+                  <div className="flex items-center justify-between border-b border-[#343840] pb-2.5 gap-2">
                     <div className="min-w-0">
-                      <span className="text-[10px] font-mono text-[#0ea5e9] uppercase tracking-widest block">SET 1 · KEYBOARD SET-ОВИ</span>
+                      <span className="text-[10px] font-mono text-[#eab308] uppercase tracking-widest block">SET 1 · KEYBOARD SET-ОВИ</span>
                       <h3 className="text-xs font-bold text-white truncate">
                         {sourceSet ? `${sourceSet.setName} (${sourceSet.performances.length} Keyboard Set-ови)` : 'Нема вчитано SET 1'}
                       </h3>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button onClick={() => sourceFolderInputRef.current?.click()} className="px-2.5 py-1 bg-[#0ea5e9]/20 text-[#0ea5e9] border border-[#0ea5e9]/40 text-[11px] font-bold rounded-lg">.SET</button>
-                      <button onClick={() => sourceZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#0a1728] text-slate-200 border border-[#1f395c] text-[11px] font-bold rounded-lg">.ZIP</button>
+                      <button onClick={() => sourceFolderInputRef.current?.click()} className="px-2.5 py-1 bg-[#eab308]/20 text-[#eab308] border border-[#eab308]/40 text-[11px] font-bold rounded-lg">.SET</button>
+                      <button onClick={() => sourceZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#18191c] text-zinc-200 border border-[#343840] text-[11px] font-bold rounded-lg">.ZIP</button>
                     </div>
                   </div>
 
                   {!sourceSet ? (
-                    <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 border border-dashed border-[#1f395c] rounded-xl p-6 bg-[#0a1728]/60">
-                      <Folder className="w-10 h-10 text-[#0ea5e9]" />
-                      <p className="text-xs text-slate-300">Вчитајте SET 1 (папка или .ZIP) за преглед и пренос на Keyboard Set-ови.</p>
+                    <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 border border-dashed border-[#343840] rounded-xl p-6 bg-[#18191c]/60">
+                      <Folder className="w-10 h-10 text-[#eab308]" />
+                      <p className="text-xs text-zinc-300">Вчитајте SET 1 (папка или .ZIP) за преглед и пренос на Keyboard Set-ови.</p>
                     </div>
                   ) : (
                     <div className="flex gap-3 flex-1 min-h-0">
-                      <div className="w-36 bg-[#0a1728] border-r border-[#1f395c] overflow-y-auto max-h-[430px] flex flex-col gap-1 pr-1 shrink-0">
+                      <div className="w-36 bg-[#18191c] border-r border-[#343840] overflow-y-auto max-h-[430px] flex flex-col gap-1 pr-1 shrink-0">
                         <button
                           onClick={() => setSelectedSourceKbsBank('ALL')}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${selectedSourceKbsBank === 'ALL' ? 'bg-[#0ea5e9] text-white' : 'text-slate-300 hover:bg-[#102036]'}`}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${selectedSourceKbsBank === 'ALL' ? 'bg-[#eab308] text-zinc-950' : 'text-zinc-300 hover:bg-[#202226]'}`}
                         >
                           <span className="truncate">Сите</span>
                           <span className="text-[10px] font-mono opacity-80">{sourceSet.performances.length}</span>
@@ -3462,7 +3559,7 @@ export default function App() {
                           <button
                             key={b.name}
                             onClick={() => setSelectedSourceKbsBank(b.name)}
-                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${selectedSourceKbsBank === b.name ? 'bg-[#0ea5e9] text-white' : 'text-slate-400 hover:bg-[#102036] hover:text-white'}`}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${selectedSourceKbsBank === b.name ? 'bg-[#eab308] text-zinc-950' : 'text-zinc-400 hover:bg-[#202226] hover:text-zinc-950'}`}
                           >
                             <span className="truncate">{b.name}</span>
                             <span className="text-[10px] font-mono opacity-80">{b.count}</span>
@@ -3471,20 +3568,20 @@ export default function App() {
                       </div>
 
                       <div className="flex-1 flex flex-col gap-1.5 max-h-[430px] overflow-y-auto pr-1">
-                        <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 pb-1.5 border-b border-[#1f395c] sticky top-0 bg-[#102036] z-10">
+                        <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400 pb-1.5 border-b border-[#343840] sticky top-0 bg-[#202226] z-10">
                           <label className="flex items-center gap-1.5 cursor-pointer text-white">
                             <input
                               type="checkbox"
                               checked={filteredSourceKbs.length > 0 && filteredSourceKbs.every(p => selectedSourceKbsIds.has(p.id))}
                               onChange={e => setSelectedSourceKbsIds(e.target.checked ? new Set(filteredSourceKbs.map(p => p.id)) : new Set())}
-                              className="accent-[#0ea5e9]"
+                              className="accent-[#eab308]"
                             />
                             <span>{selectedSourceKbsBank === 'ALL' ? 'Сите Keyboard Set-ови' : selectedSourceKbsBank} ({filteredSourceKbs.length})</span>
                           </label>
                           <span className="text-[10px]">Влечи ➔</span>
                         </div>
                         {filteredSourceKbs.length === 0 ? (
-                          <div className="py-12 text-center text-xs text-slate-500 font-mono">Нема Keyboard Set-ови во овој сет/филтер.</div>
+                          <div className="py-12 text-center text-xs text-zinc-500 font-mono">Нема Keyboard Set-ови во овој сет/филтер.</div>
                         ) : (
                           filteredSourceKbs.map((perf, idx) => {
                             const checked = selectedSourceKbsIds.has(perf.id);
@@ -3493,7 +3590,7 @@ export default function App() {
                                 key={perf.id}
                                 draggable
                                 onDragStart={() => setDraggedKbs(perf)}
-                                className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing text-xs ${checked ? 'bg-[#0ea5e9]/15 border-[#0ea5e9]' : 'bg-[#0a1728] border-[#1f395c] hover:border-[#0ea5e9]/60'}`}
+                                className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing text-xs ${checked ? 'bg-[#eab308]/15 border-[#eab308]' : 'bg-[#18191c] border-[#343840] hover:border-[#eab308]/60'}`}
                               >
                                 <div className="flex items-center gap-2 min-w-0">
                                   <input
@@ -3505,17 +3602,17 @@ export default function App() {
                                       else next.add(perf.id);
                                       return next;
                                     })}
-                                    className="accent-[#0ea5e9] shrink-0"
+                                    className="accent-[#eab308] shrink-0"
                                   />
-                                  <span className="font-mono text-[10px] text-slate-500 w-5 shrink-0">{idx + 1}</span>
+                                  <span className="font-mono text-[10px] text-zinc-500 w-5 shrink-0">{idx + 1}</span>
                                   <div className="min-w-0">
                                     <span className="font-bold text-white block truncate">{perf.name}</span>
-                                    <span className="text-[10px] font-mono text-slate-400">{perf.bankName} · {(perf.fileSize / 1024).toFixed(1)} KB</span>
+                                    <span className="text-[10px] font-mono text-zinc-400">{perf.bankName} · {(perf.fileSize / 1024).toFixed(1)} KB</span>
                                   </div>
                                 </div>
                                 <button
                                   onClick={() => transferKbsIntoTarget([perf])}
-                                  className="p-1.5 rounded bg-[#0ea5e9]/20 hover:bg-[#0ea5e9] text-[#0ea5e9] hover:text-white shrink-0"
+                                  className="p-1.5 rounded bg-[#eab308]/20 hover:bg-[#eab308] text-[#eab308] hover:text-zinc-950 shrink-0"
                                   title="Пренеси во SET 2"
                                 >
                                   <ChevronRight className="w-3 h-3" />
@@ -3538,31 +3635,31 @@ export default function App() {
                       setSelectedSourceKbsIds(new Set());
                     }}
                     disabled={!sourceSet || selectedSourceKbsIds.size === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#0ea5e9] hover:bg-[#0284c7] disabled:opacity-40 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#eab308] hover:bg-[#ca8a04] disabled:opacity-40 text-zinc-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow"
                   >
                     <span>&gt;</span><span className="hidden xl:inline text-[10px]">Пренеси</span>
                   </button>
                   <button
                     onClick={() => transferKbsIntoTarget(filteredSourceKbs)}
                     disabled={filteredSourceKbs.length === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] disabled:opacity-40 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] disabled:opacity-40 text-zinc-200 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
-                    <ChevronsRight className="w-4 h-4 text-[#0ea5e9]" /><span className="hidden xl:inline text-[10px]">Сите</span>
+                    <ChevronsRight className="w-4 h-4 text-[#eab308]" /><span className="hidden xl:inline text-[10px]">Сите</span>
                   </button>
-                  <div className="h-[1px] w-12 bg-[#1f395c] my-1 hidden lg:block"></div>
+                  <div className="h-[1px] w-12 bg-[#343840] my-1 hidden lg:block"></div>
                   <button
                     onClick={() => {
                       setTargetPerformances(prev => prev.filter(p => !selectedTargetKbsIds.has(p.id)));
                       setSelectedTargetKbsIds(new Set());
                     }}
                     disabled={selectedTargetKbsIds.size === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-rose-950/60 border border-[#1f395c] disabled:opacity-40 text-slate-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-rose-950/60 border border-[#343840] disabled:opacity-40 text-zinc-300 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
                     <ChevronLeft className="w-4 h-4 text-rose-400" /><span className="hidden xl:inline text-[10px]">Тргни</span>
                   </button>
                   <button
                     onClick={() => { setTargetPerformances([]); setSelectedTargetKbsIds(new Set()); }}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-rose-950/60 border border-[#1f395c] text-slate-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-rose-950/60 border border-[#343840] text-zinc-300 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
                     <ChevronsLeft className="w-4 h-4 text-rose-400" /><span className="hidden xl:inline text-[10px]">Испразни</span>
                   </button>
@@ -3580,9 +3677,9 @@ export default function App() {
                       handlePanelFileDrop(e, 'right');
                     }
                   }}
-                  className="lg:col-span-5 bg-[#102036] border border-[#1f395c] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
+                  className="lg:col-span-5 bg-[#202226] border border-[#343840] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
                 >
-                  <div className="flex items-center justify-between border-b border-[#1f395c] pb-2.5 gap-2">
+                  <div className="flex items-center justify-between border-b border-[#343840] pb-2.5 gap-2">
                     <div className="min-w-0">
                       <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-widest block">SET 2 · KEYBOARD SET-ОВИ</span>
                       <h3 className="text-xs font-bold text-white truncate">
@@ -3591,15 +3688,15 @@ export default function App() {
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button onClick={() => targetFolderInputRef.current?.click()} className="px-2.5 py-1 bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 text-[11px] font-bold rounded-lg">.SET</button>
-                      <button onClick={() => targetZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#0a1728] text-slate-200 border border-[#1f395c] text-[11px] font-bold rounded-lg">.ZIP</button>
+                      <button onClick={() => targetZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#18191c] text-zinc-200 border border-[#343840] text-[11px] font-bold rounded-lg">.ZIP</button>
                     </div>
                   </div>
 
                   <div className="flex gap-3 flex-1 min-h-0">
-                    <div className="w-36 bg-[#0a1728] border-r border-[#1f395c] overflow-y-auto max-h-[430px] flex flex-col gap-1 pr-1 shrink-0">
+                    <div className="w-36 bg-[#18191c] border-r border-[#343840] overflow-y-auto max-h-[430px] flex flex-col gap-1 pr-1 shrink-0">
                       <button
                         onClick={() => setSelectedTargetKbsBank('ALL')}
-                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${selectedTargetKbsBank === 'ALL' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:bg-[#102036]'}`}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${selectedTargetKbsBank === 'ALL' ? 'bg-emerald-600 text-white' : 'text-zinc-300 hover:bg-[#202226]'}`}
                       >
                         <span className="truncate">Сите</span>
                         <span className="text-[10px] font-mono opacity-80">{targetPerformances.length}</span>
@@ -3608,7 +3705,7 @@ export default function App() {
                         <button
                           key={b.name}
                           onClick={() => setSelectedTargetKbsBank(b.name)}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${selectedTargetKbsBank === b.name ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:bg-[#102036] hover:text-white'}`}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left flex items-center justify-between ${selectedTargetKbsBank === b.name ? 'bg-emerald-600 text-white' : 'text-zinc-400 hover:bg-[#202226] hover:text-white'}`}
                         >
                           <span className="truncate">{b.name}</span>
                           <span className="text-[10px] font-mono opacity-80">{b.count}</span>
@@ -3617,12 +3714,12 @@ export default function App() {
                     </div>
 
                     <div className="flex-1 flex flex-col gap-1.5 max-h-[430px] overflow-y-auto pr-1">
-                      <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 pb-1.5 border-b border-[#1f395c] sticky top-0 bg-[#102036] z-10">
+                      <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400 pb-1.5 border-b border-[#343840] sticky top-0 bg-[#202226] z-10">
                         <span className="text-white">{selectedTargetKbsBank === 'ALL' ? 'Сите во SET 2' : selectedTargetKbsBank} ({filteredTargetKbs.length})</span>
                         <span className="text-[10px] text-emerald-400">Пушти тука (Drop)</span>
                       </div>
                       {filteredTargetKbs.length === 0 ? (
-                        <div className="py-12 text-center text-xs text-slate-500 font-mono border border-dashed border-[#1f395c] rounded-xl">
+                        <div className="py-12 text-center text-xs text-zinc-500 font-mono border border-dashed border-[#343840] rounded-xl">
                           Вчитајте SET 2 или повлечете Keyboard Set-ови од SET 1.
                         </div>
                       ) : (
@@ -3639,20 +3736,20 @@ export default function App() {
                               })}
                               className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-pointer text-xs ${
                                 checked
-                                  ? 'bg-[#0ea5e9]/15 border-[#0ea5e9]'
+                                  ? 'bg-[#eab308]/15 border-[#eab308]'
                                   : perf.isTransferred
                                     ? 'bg-emerald-950/30 border-emerald-500/40'
-                                    : 'bg-[#0a1728] border-[#1f395c]'
+                                    : 'bg-[#18191c] border-[#343840]'
                               }`}
                             >
                               <div className="flex items-center gap-2 min-w-0">
-                                <span className="font-mono text-[10px] text-slate-500 w-5 shrink-0">{idx + 1}</span>
+                                <span className="font-mono text-[10px] text-zinc-500 w-5 shrink-0">{idx + 1}</span>
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5">
                                     <span className="font-bold text-white truncate">{perf.name}</span>
                                     {perf.isTransferred && <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">НОВО</span>}
                                   </div>
-                                  <span className="text-[10px] font-mono text-slate-400">{perf.bankName} · {(perf.fileSize / 1024).toFixed(1)} KB</span>
+                                  <span className="text-[10px] font-mono text-zinc-400">{perf.bankName} · {(perf.fileSize / 1024).toFixed(1)} KB</span>
                                 </div>
                               </div>
                               <button
@@ -3660,7 +3757,7 @@ export default function App() {
                                   e.stopPropagation();
                                   setTargetPerformances(prev => prev.filter(x => x.id !== perf.id));
                                 }}
-                                className="text-slate-500 hover:text-rose-400 shrink-0"
+                                className="text-zinc-500 hover:text-rose-400 shrink-0"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -3681,35 +3778,35 @@ export default function App() {
                 <div
                   onDragOver={e => e.preventDefault()}
                   onDrop={e => handlePanelFileDrop(e, 'left')}
-                  className="lg:col-span-5 bg-[#102036] border border-[#1f395c] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
+                  className="lg:col-span-5 bg-[#202226] border border-[#343840] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
                 >
-                  <div className="flex items-center justify-between border-b border-[#1f395c] pb-2.5 gap-2">
+                  <div className="flex items-center justify-between border-b border-[#343840] pb-2.5 gap-2">
                     <div className="min-w-0">
-                      <span className="text-[10px] font-mono text-[#0ea5e9] uppercase tracking-widest block">SET 1 · PCG ЗВУЦИ & БАНКИ</span>
+                      <span className="text-[10px] font-mono text-[#eab308] uppercase tracking-widest block">SET 1 · PCG ЗВУЦИ & БАНКИ</span>
                       <h3 className="text-xs font-bold text-white truncate">
                         {sourceSet ? `${sourceSet.setName} (${filteredSourcePcg.length} PCG банки)` : 'Нема вчитано SET 1'}
                       </h3>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button onClick={() => sourceFolderInputRef.current?.click()} className="px-2.5 py-1 bg-[#0ea5e9]/20 text-[#0ea5e9] border border-[#0ea5e9]/40 text-[11px] font-bold rounded-lg">.SET</button>
-                      <button onClick={() => sourceZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#0a1728] text-slate-200 border border-[#1f395c] text-[11px] font-bold rounded-lg">.ZIP</button>
+                      <button onClick={() => sourceFolderInputRef.current?.click()} className="px-2.5 py-1 bg-[#eab308]/20 text-[#eab308] border border-[#eab308]/40 text-[11px] font-bold rounded-lg">.SET</button>
+                      <button onClick={() => sourceZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#18191c] text-zinc-200 border border-[#343840] text-[11px] font-bold rounded-lg">.ZIP</button>
                     </div>
                   </div>
 
                   {!sourceSet ? (
-                    <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 border border-dashed border-[#1f395c] rounded-xl p-6 bg-[#0a1728]/60">
-                      <Music className="w-10 h-10 text-[#0ea5e9]" />
-                      <p className="text-xs text-slate-300">Вчитајте SET 1 за да ги видите сите .PCG звучни банки и имиња на звуци.</p>
+                    <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 border border-dashed border-[#343840] rounded-xl p-6 bg-[#18191c]/60">
+                      <Music className="w-10 h-10 text-[#eab308]" />
+                      <p className="text-xs text-zinc-300">Вчитајте SET 1 за да ги видите сите .PCG звучни банки и имиња на звуци.</p>
                     </div>
                   ) : (
                     <div className="flex-1 flex flex-col gap-2 max-h-[430px] overflow-y-auto pr-1">
-                      <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 pb-1.5 border-b border-[#1f395c] sticky top-0 bg-[#102036] z-10">
+                      <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400 pb-1.5 border-b border-[#343840] sticky top-0 bg-[#202226] z-10">
                         <label className="flex items-center gap-1.5 cursor-pointer text-white">
                           <input
                             type="checkbox"
                             checked={filteredSourcePcg.length > 0 && filteredSourcePcg.every(s => selectedSourcePcgIds.has(s.id))}
                             onChange={e => setSelectedSourcePcgIds(e.target.checked ? new Set(filteredSourcePcg.map(s => s.id)) : new Set())}
-                            className="accent-[#0ea5e9]"
+                            className="accent-[#eab308]"
                           />
                           <span>Сите .PCG банки ({filteredSourcePcg.length})</span>
                         </label>
@@ -3717,7 +3814,7 @@ export default function App() {
                       </div>
 
                       {filteredSourcePcg.length === 0 ? (
-                        <div className="py-12 text-center text-xs text-slate-500 font-mono">Нема .PCG / Sound банки во SET 1.</div>
+                        <div className="py-12 text-center text-xs text-zinc-500 font-mono">Нема .PCG / Sound банки во SET 1.</div>
                       ) : (
                         filteredSourcePcg.map(snd => {
                           const checked = selectedSourcePcgIds.has(snd.id);
@@ -3726,7 +3823,7 @@ export default function App() {
                               key={snd.id}
                               draggable
                               onDragStart={() => setDraggedPcg(snd)}
-                              className={`p-3 rounded-xl border flex flex-col gap-1.5 cursor-grab active:cursor-grabbing text-xs ${checked ? 'bg-[#0ea5e9]/15 border-[#0ea5e9]' : 'bg-[#0a1728] border-[#1f395c] hover:border-[#0ea5e9]/60'}`}
+                              className={`p-3 rounded-xl border flex flex-col gap-1.5 cursor-grab active:cursor-grabbing text-xs ${checked ? 'bg-[#eab308]/15 border-[#eab308]' : 'bg-[#18191c] border-[#343840] hover:border-[#eab308]/60'}`}
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0">
@@ -3739,7 +3836,7 @@ export default function App() {
                                       else next.add(snd.id);
                                       return next;
                                     })}
-                                    className="accent-[#0ea5e9] shrink-0"
+                                    className="accent-[#eab308] shrink-0"
                                   />
                                   <span className="font-bold text-white truncate">{snd.fileName}</span>
                                 </div>
@@ -3747,7 +3844,7 @@ export default function App() {
                                   <span className="text-[10px] font-mono text-emerald-400">{(snd.fileSize / 1024).toFixed(1)} KB</span>
                                   <button
                                     onClick={() => transferPcgIntoTarget([snd])}
-                                    className="p-1.5 rounded bg-[#0ea5e9]/20 hover:bg-[#0ea5e9] text-[#0ea5e9] hover:text-white"
+                                    className="p-1.5 rounded bg-[#eab308]/20 hover:bg-[#eab308] text-[#eab308] hover:text-zinc-950"
                                     title="Пренеси PCG во SET 2"
                                   >
                                     <ChevronRight className="w-3 h-3" />
@@ -3755,7 +3852,7 @@ export default function App() {
                                 </div>
                               </div>
                               {snd.extractedNames.length > 0 && (
-                                <div className="text-[10px] text-slate-300 bg-[#102036] p-2 rounded border border-[#1f395c] max-h-20 overflow-y-auto font-mono">
+                                <div className="text-[10px] text-zinc-300 bg-[#202226] p-2 rounded border border-[#343840] max-h-20 overflow-y-auto font-mono">
                                   {snd.extractedNames.slice(0, 20).join(', ')}
                                 </div>
                               )}
@@ -3775,31 +3872,31 @@ export default function App() {
                       setSelectedSourcePcgIds(new Set());
                     }}
                     disabled={selectedSourcePcgIds.size === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#0ea5e9] hover:bg-[#0284c7] disabled:opacity-40 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#eab308] hover:bg-[#ca8a04] disabled:opacity-40 text-zinc-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow"
                   >
                     <span>&gt;</span><span className="hidden xl:inline text-[10px]">Пренеси</span>
                   </button>
                   <button
                     onClick={() => transferPcgIntoTarget(filteredSourcePcg)}
                     disabled={filteredSourcePcg.length === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] disabled:opacity-40 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] disabled:opacity-40 text-zinc-200 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
-                    <ChevronsRight className="w-4 h-4 text-[#0ea5e9]" /><span className="hidden xl:inline text-[10px]">Сите</span>
+                    <ChevronsRight className="w-4 h-4 text-[#eab308]" /><span className="hidden xl:inline text-[10px]">Сите</span>
                   </button>
-                  <div className="h-[1px] w-12 bg-[#1f395c] my-1 hidden lg:block"></div>
+                  <div className="h-[1px] w-12 bg-[#343840] my-1 hidden lg:block"></div>
                   <button
                     onClick={() => {
                       setTargetPcgSounds(prev => prev.filter(s => !selectedTargetPcgIds.has(s.id)));
                       setSelectedTargetPcgIds(new Set());
                     }}
                     disabled={selectedTargetPcgIds.size === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-rose-950/60 border border-[#1f395c] disabled:opacity-40 text-slate-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-rose-950/60 border border-[#343840] disabled:opacity-40 text-zinc-300 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
                     <ChevronLeft className="w-4 h-4 text-rose-400" /><span className="hidden xl:inline text-[10px]">Тргни</span>
                   </button>
                   <button
                     onClick={() => { setTargetPcgSounds([]); setSelectedTargetPcgIds(new Set()); }}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-rose-950/60 border border-[#1f395c] text-slate-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-rose-950/60 border border-[#343840] text-zinc-300 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
                     <ChevronsLeft className="w-4 h-4 text-rose-400" /><span className="hidden xl:inline text-[10px]">Испразни</span>
                   </button>
@@ -3817,9 +3914,9 @@ export default function App() {
                       handlePanelFileDrop(e, 'right');
                     }
                   }}
-                  className="lg:col-span-5 bg-[#102036] border border-[#1f395c] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
+                  className="lg:col-span-5 bg-[#202226] border border-[#343840] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
                 >
-                  <div className="flex items-center justify-between border-b border-[#1f395c] pb-2.5 gap-2">
+                  <div className="flex items-center justify-between border-b border-[#343840] pb-2.5 gap-2">
                     <div className="min-w-0">
                       <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-widest block">SET 2 · PCG ЗВУЦИ & БАНКИ</span>
                       <h3 className="text-xs font-bold text-white truncate">
@@ -3828,13 +3925,13 @@ export default function App() {
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button onClick={() => targetFolderInputRef.current?.click()} className="px-2.5 py-1 bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 text-[11px] font-bold rounded-lg">.SET</button>
-                      <button onClick={() => targetZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#0a1728] text-slate-200 border border-[#1f395c] text-[11px] font-bold rounded-lg">.ZIP</button>
+                      <button onClick={() => targetZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#18191c] text-zinc-200 border border-[#343840] text-[11px] font-bold rounded-lg">.ZIP</button>
                     </div>
                   </div>
 
                   <div className="flex-1 flex flex-col gap-2 max-h-[430px] overflow-y-auto pr-1">
                     {filteredTargetPcg.length === 0 ? (
-                      <div className="py-12 text-center text-xs text-slate-500 font-mono border border-dashed border-[#1f395c] rounded-xl">
+                      <div className="py-12 text-center text-xs text-zinc-500 font-mono border border-dashed border-[#343840] rounded-xl">
                         Вчитајте SET 2 или повлечете .PCG банки од SET 1 овде.
                       </div>
                     ) : (
@@ -3851,10 +3948,10 @@ export default function App() {
                             })}
                             className={`p-3 rounded-xl border flex flex-col gap-1.5 cursor-pointer text-xs ${
                               checked
-                                ? 'bg-[#0ea5e9]/15 border-[#0ea5e9]'
+                                ? 'bg-[#eab308]/15 border-[#eab308]'
                                 : snd.isTransferred
                                   ? 'bg-emerald-950/30 border-emerald-500/40'
-                                  : 'bg-[#0a1728] border-[#1f395c]'
+                                  : 'bg-[#18191c] border-[#343840]'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -3869,14 +3966,14 @@ export default function App() {
                                     e.stopPropagation();
                                     setTargetPcgSounds(prev => prev.filter(x => x.id !== snd.id));
                                   }}
-                                  className="text-slate-500 hover:text-rose-400"
+                                  className="text-zinc-500 hover:text-rose-400"
                                 >
                                   <X className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </div>
                             {snd.extractedNames.length > 0 && (
-                              <div className="text-[10px] text-slate-300 bg-[#102036] p-2 rounded border border-[#1f395c] max-h-20 overflow-y-auto font-mono">
+                              <div className="text-[10px] text-zinc-300 bg-[#202226] p-2 rounded border border-[#343840] max-h-20 overflow-y-auto font-mono">
                                 {snd.extractedNames.slice(0, 20).join(', ')}
                               </div>
                             )}
@@ -3896,35 +3993,35 @@ export default function App() {
                 <div
                   onDragOver={e => e.preventDefault()}
                   onDrop={e => handlePanelFileDrop(e, 'left')}
-                  className="lg:col-span-5 bg-[#102036] border border-[#1f395c] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
+                  className="lg:col-span-5 bg-[#202226] border border-[#343840] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
                 >
-                  <div className="flex items-center justify-between border-b border-[#1f395c] pb-2.5 gap-2">
+                  <div className="flex items-center justify-between border-b border-[#343840] pb-2.5 gap-2">
                     <div className="min-w-0">
-                      <span className="text-[10px] font-mono text-[#0ea5e9] uppercase tracking-widest block">SET 1 · СЕМПЛОВИ (.KMP / .KSF / .PCM)</span>
+                      <span className="text-[10px] font-mono text-[#eab308] uppercase tracking-widest block">SET 1 · СЕМПЛОВИ (.KMP / .KSF / .PCM)</span>
                       <h3 className="text-xs font-bold text-white truncate">
                         {sourceSet ? `${sourceSet.setName} (${filteredSourceSamples.length} семплови)` : 'Нема вчитано SET 1'}
                       </h3>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button onClick={() => sourceFolderInputRef.current?.click()} className="px-2.5 py-1 bg-[#0ea5e9]/20 text-[#0ea5e9] border border-[#0ea5e9]/40 text-[11px] font-bold rounded-lg">.SET</button>
-                      <button onClick={() => sourceZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#0a1728] text-slate-200 border border-[#1f395c] text-[11px] font-bold rounded-lg">.ZIP</button>
+                      <button onClick={() => sourceFolderInputRef.current?.click()} className="px-2.5 py-1 bg-[#eab308]/20 text-[#eab308] border border-[#eab308]/40 text-[11px] font-bold rounded-lg">.SET</button>
+                      <button onClick={() => sourceZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#18191c] text-zinc-200 border border-[#343840] text-[11px] font-bold rounded-lg">.ZIP</button>
                     </div>
                   </div>
 
                   {!sourceSet ? (
-                    <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 border border-dashed border-[#1f395c] rounded-xl p-6 bg-[#0a1728]/60">
-                      <HardDrive className="w-10 h-10 text-[#0ea5e9]" />
-                      <p className="text-xs text-slate-300">Вчитајте SET 1 за преглед на сите мултисемплови и PCM звуци.</p>
+                    <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 border border-dashed border-[#343840] rounded-xl p-6 bg-[#18191c]/60">
+                      <HardDrive className="w-10 h-10 text-[#eab308]" />
+                      <p className="text-xs text-zinc-300">Вчитајте SET 1 за преглед на сите мултисемплови и PCM звуци.</p>
                     </div>
                   ) : (
                     <div className="flex-1 flex flex-col gap-1.5 max-h-[430px] overflow-y-auto pr-1">
-                      <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 pb-1.5 border-b border-[#1f395c] sticky top-0 bg-[#102036] z-10">
+                      <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400 pb-1.5 border-b border-[#343840] sticky top-0 bg-[#202226] z-10">
                         <label className="flex items-center gap-1.5 cursor-pointer text-white">
                           <input
                             type="checkbox"
                             checked={filteredSourceSamples.length > 0 && filteredSourceSamples.every(s => selectedSourceSampleIds.has(s.id))}
                             onChange={e => setSelectedSourceSampleIds(e.target.checked ? new Set(filteredSourceSamples.map(s => s.id)) : new Set())}
-                            className="accent-[#0ea5e9]"
+                            className="accent-[#eab308]"
                           />
                           <span>Сите семплови ({filteredSourceSamples.length})</span>
                         </label>
@@ -3934,7 +4031,7 @@ export default function App() {
                       </div>
 
                       {filteredSourceSamples.length === 0 ? (
-                        <div className="py-12 text-center text-xs text-slate-500 font-mono">Нема .KMP / .KSF / .PCM семплови во SET 1.</div>
+                        <div className="py-12 text-center text-xs text-zinc-500 font-mono">Нема .KMP / .KSF / .PCM семплови во SET 1.</div>
                       ) : (
                         filteredSourceSamples.map((smp, idx) => {
                           const checked = selectedSourceSampleIds.has(smp.id);
@@ -3946,7 +4043,7 @@ export default function App() {
                               key={smp.id}
                               draggable
                               onDragStart={() => setDraggedSample(smp)}
-                              className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing text-xs ${checked ? 'bg-[#0ea5e9]/15 border-[#0ea5e9]' : 'bg-[#0a1728] border-[#1f395c] hover:border-[#0ea5e9]/60'}`}
+                              className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing text-xs ${checked ? 'bg-[#eab308]/15 border-[#eab308]' : 'bg-[#18191c] border-[#343840] hover:border-[#eab308]/60'}`}
                             >
                               <div className="flex items-center gap-2 min-w-0">
                                 <input
@@ -3958,12 +4055,12 @@ export default function App() {
                                     else next.add(smp.id);
                                     return next;
                                   })}
-                                  className="accent-[#0ea5e9] shrink-0"
+                                  className="accent-[#eab308] shrink-0"
                                 />
-                                <span className="font-mono text-[10px] text-slate-500 w-5 shrink-0">{idx + 1}</span>
+                                <span className="font-mono text-[10px] text-zinc-500 w-5 shrink-0">{idx + 1}</span>
                                 <div className="min-w-0">
                                   <span className="font-bold text-white block truncate">{smp.fileName}</span>
-                                  <span className="text-[10px] font-mono text-slate-400">{sizeLabel}</span>
+                                  <span className="text-[10px] font-mono text-zinc-400">{sizeLabel}</span>
                                 </div>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
@@ -3976,7 +4073,7 @@ export default function App() {
                                 </button>
                                 <button
                                   onClick={() => transferSamplesIntoTarget([smp])}
-                                  className="p-1.5 rounded bg-[#0ea5e9]/20 hover:bg-[#0ea5e9] text-[#0ea5e9] hover:text-white"
+                                  className="p-1.5 rounded bg-[#eab308]/20 hover:bg-[#eab308] text-[#eab308] hover:text-zinc-950"
                                   title="Пренеси семпл во SET 2"
                                 >
                                   <ChevronRight className="w-3 h-3" />
@@ -3998,31 +4095,31 @@ export default function App() {
                       setSelectedSourceSampleIds(new Set());
                     }}
                     disabled={selectedSourceSampleIds.size === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#0ea5e9] hover:bg-[#0284c7] disabled:opacity-40 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#eab308] hover:bg-[#ca8a04] disabled:opacity-40 text-zinc-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow"
                   >
                     <span>&gt;</span><span className="hidden xl:inline text-[10px]">Пренеси</span>
                   </button>
                   <button
                     onClick={() => transferSamplesIntoTarget(filteredSourceSamples)}
                     disabled={filteredSourceSamples.length === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] disabled:opacity-40 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] disabled:opacity-40 text-zinc-200 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
-                    <ChevronsRight className="w-4 h-4 text-[#0ea5e9]" /><span className="hidden xl:inline text-[10px]">Сите</span>
+                    <ChevronsRight className="w-4 h-4 text-[#eab308]" /><span className="hidden xl:inline text-[10px]">Сите</span>
                   </button>
-                  <div className="h-[1px] w-12 bg-[#1f395c] my-1 hidden lg:block"></div>
+                  <div className="h-[1px] w-12 bg-[#343840] my-1 hidden lg:block"></div>
                   <button
                     onClick={() => {
                       setTargetSamples(prev => prev.filter(s => !selectedTargetSampleIds.has(s.id)));
                       setSelectedTargetSampleIds(new Set());
                     }}
                     disabled={selectedTargetSampleIds.size === 0}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-rose-950/60 border border-[#1f395c] disabled:opacity-40 text-slate-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-rose-950/60 border border-[#343840] disabled:opacity-40 text-zinc-300 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
                     <ChevronLeft className="w-4 h-4 text-rose-400" /><span className="hidden xl:inline text-[10px]">Тргни</span>
                   </button>
                   <button
                     onClick={() => { setTargetSamples([]); setSelectedTargetSampleIds(new Set()); }}
-                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#102036] hover:bg-rose-950/60 border border-[#1f395c] text-slate-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full lg:w-28 py-2.5 px-3 rounded-xl bg-[#202226] hover:bg-rose-950/60 border border-[#343840] text-zinc-300 font-bold text-xs flex items-center justify-center gap-1.5"
                   >
                     <ChevronsLeft className="w-4 h-4 text-rose-400" /><span className="hidden xl:inline text-[10px]">Испразни</span>
                   </button>
@@ -4040,9 +4137,9 @@ export default function App() {
                       handlePanelFileDrop(e, 'right');
                     }
                   }}
-                  className="lg:col-span-5 bg-[#102036] border border-[#1f395c] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
+                  className="lg:col-span-5 bg-[#202226] border border-[#343840] rounded-2xl p-4 flex flex-col gap-3 shadow-xl min-h-[480px]"
                 >
-                  <div className="flex items-center justify-between border-b border-[#1f395c] pb-2.5 gap-2">
+                  <div className="flex items-center justify-between border-b border-[#343840] pb-2.5 gap-2">
                     <div className="min-w-0">
                       <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-widest block">SET 2 · СЕМПЛОВИ (.KMP / .KSF / .PCM)</span>
                       <h3 className="text-xs font-bold text-white truncate">
@@ -4051,12 +4148,12 @@ export default function App() {
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button onClick={() => targetFolderInputRef.current?.click()} className="px-2.5 py-1 bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 text-[11px] font-bold rounded-lg">.SET</button>
-                      <button onClick={() => targetZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#0a1728] text-slate-200 border border-[#1f395c] text-[11px] font-bold rounded-lg">.ZIP</button>
+                      <button onClick={() => targetZipInputRef.current?.click()} className="px-2.5 py-1 bg-[#18191c] text-zinc-200 border border-[#343840] text-[11px] font-bold rounded-lg">.ZIP</button>
                     </div>
                   </div>
 
                   <div className="flex-1 flex flex-col gap-1.5 max-h-[430px] overflow-y-auto pr-1">
-                    <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 pb-1.5 border-b border-[#1f395c] sticky top-0 bg-[#102036] z-10">
+                    <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400 pb-1.5 border-b border-[#343840] sticky top-0 bg-[#202226] z-10">
                       <span className="text-white">Вкупно во SET 2: {filteredTargetSamples.length}</span>
                       <span className="text-emerald-400">
                         {(filteredTargetSamples.reduce((a, b) => a + b.fileSize, 0) / (1024 * 1024)).toFixed(1)} MB
@@ -4064,7 +4161,7 @@ export default function App() {
                     </div>
 
                     {filteredTargetSamples.length === 0 ? (
-                      <div className="py-12 text-center text-xs text-slate-500 font-mono border border-dashed border-[#1f395c] rounded-xl">
+                      <div className="py-12 text-center text-xs text-zinc-500 font-mono border border-dashed border-[#343840] rounded-xl">
                         Вчитајте SET 2 или повлечете семплови од SET 1 овде.
                       </div>
                     ) : (
@@ -4084,20 +4181,20 @@ export default function App() {
                             })}
                             className={`p-2 rounded-lg border flex items-center justify-between gap-2 cursor-pointer text-xs ${
                               checked
-                                ? 'bg-[#0ea5e9]/15 border-[#0ea5e9]'
+                                ? 'bg-[#eab308]/15 border-[#eab308]'
                                 : smp.isTransferred
                                   ? 'bg-emerald-950/30 border-emerald-500/40'
-                                  : 'bg-[#0a1728] border-[#1f395c]'
+                                  : 'bg-[#18191c] border-[#343840]'
                             }`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className="font-mono text-[10px] text-slate-500 w-5 shrink-0">{idx + 1}</span>
+                              <span className="font-mono text-[10px] text-zinc-500 w-5 shrink-0">{idx + 1}</span>
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <span className="font-bold text-white truncate">{smp.fileName}</span>
                                   {smp.isTransferred && <span className="px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">НОВО</span>}
                                 </div>
-                                <span className="text-[10px] font-mono text-slate-400">{sizeLabel}</span>
+                                <span className="text-[10px] font-mono text-zinc-400">{sizeLabel}</span>
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -4113,7 +4210,7 @@ export default function App() {
                                   e.stopPropagation();
                                   setTargetSamples(prev => prev.filter(x => x.id !== smp.id));
                                 }}
-                                className="text-slate-500 hover:text-rose-400"
+                                className="text-zinc-500 hover:text-rose-400"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -4130,9 +4227,9 @@ export default function App() {
             {/* SUB-TAB: SOUND MAPPING COMPATIBILITY TABLE */}
             {centerTab === 'mapping' && (
               <div className="flex-1 p-5">
-                <div className="bg-[#102036] border border-[#1f395c] rounded-2xl p-5 flex flex-col gap-3">
+                <div className="bg-[#202226] border border-[#343840] rounded-2xl p-5 flex flex-col gap-3">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-mono font-bold text-[#0ea5e9] uppercase">
+                    <h3 className="text-xs font-mono font-bold text-[#eab308] uppercase">
                       Табела за компатибилност на звуци ({sourceModel} ➔ {targetModel})
                     </h3>
                     <div className="flex items-center gap-3 text-[10px] font-mono">
@@ -4146,10 +4243,10 @@ export default function App() {
                       const info = item.targetByModel[targetModel] || { name: 'Default GM Sound', status: 'yellow' as const };
                       const selectedVal = soundMappingOverrides[item.id] || info.name;
                       return (
-                        <div key={item.id} className="p-3 bg-[#0a1728] border border-[#1f395c] rounded-xl flex items-center justify-between gap-3 text-xs">
+                        <div key={item.id} className="p-3 bg-[#18191c] border border-[#343840] rounded-xl flex items-center justify-between gap-3 text-xs">
                           <div className="min-w-0">
                             <span className="font-bold text-white block truncate">{item.sourceSound}</span>
-                            <span className="text-[10px] font-mono text-slate-500">Program #{item.programNum}</span>
+                            <span className="text-[10px] font-mono text-zinc-500">Program #{item.programNum}</span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <span className={`w-2.5 h-2.5 rounded-full ${
@@ -4158,7 +4255,7 @@ export default function App() {
                             <select
                               value={selectedVal}
                               onChange={e => setSoundMappingOverrides(prev => ({ ...prev, [item.id]: e.target.value }))}
-                              className="bg-[#102036] border border-[#1f395c] rounded px-2 py-1 text-xs text-slate-200 max-w-[200px]"
+                              className="bg-[#202226] border border-[#343840] rounded px-2 py-1 text-xs text-zinc-200 max-w-[200px]"
                             >
                               <option value={info.name}>{info.name}</option>
                               {TARGET_SOUND_OPTIONS.filter(o => o !== info.name).map(opt => (
@@ -4175,23 +4272,23 @@ export default function App() {
             )}
 
             {/* BOTTOM EXPORT BAR */}
-            <div className="bg-[#0a1728] border-t border-[#1f395c] px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 shrink-0 mt-auto">
+            <div className="bg-[#18191c] border-t border-[#343840] px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 shrink-0 mt-auto">
               <div className="flex items-center gap-3 flex-wrap">
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-mono text-slate-500 uppercase">{t.newSetName}</span>
+                  <span className="text-[10px] font-mono text-zinc-500 uppercase">{t.newSetName}</span>
                   <input
                     type="text"
                     value={exportName}
                     onChange={e => setExportName(e.target.value)}
-                    className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-xs text-white font-bold w-56"
+                    className="bg-[#202226] border border-[#343840] rounded-lg px-3 py-1.5 text-xs text-white font-bold w-56"
                   />
                 </div>
                 <div className="flex flex-col gap-1">
-                  <span className="text-[10px] font-mono text-slate-500 uppercase">ИЗВОР ЗА ИЗВОЗ</span>
+                  <span className="text-[10px] font-mono text-zinc-500 uppercase">ИЗВОР ЗА ИЗВОЗ</span>
                   <select
                     value={exportTargetScope}
                     onChange={e => setExportTargetScope(e.target.value as any)}
-                    className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-xs text-white font-semibold"
+                    className="bg-[#202226] border border-[#343840] rounded-lg px-3 py-1.5 text-xs text-white font-semibold"
                   >
                     <option value="auto">
                       Автоматски ({(Boolean(targetSet) || targetAllTransferredStyles.length > 0 || targetSamples.length > 0) ? `SET 2 · ${targetRamUsedMb.toFixed(1)} MB` : `SET 1 · ${sourceSizeMb.toFixed(1)} MB`})
@@ -4222,7 +4319,7 @@ export default function App() {
                 </button>
                 <button
                   onClick={() => handleExportZip()}
-                  className="px-6 py-3 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-black text-xs rounded-xl shadow-lg shadow-[#0ea5e9]/30 flex items-center gap-2"
+                  className="px-6 py-3 bg-[#eab308] hover:bg-[#ca8a04] text-zinc-950 font-black text-xs rounded-xl shadow-lg shadow-[#eab308]/30 flex items-center gap-2"
                 >
                   <Download className="w-4 h-4" /> {t.exportBtn}
                 </button>
@@ -4233,44 +4330,44 @@ export default function App() {
 
         {/* ==================== VIEW: SET ORGANIZER (FULL GA STUDIO v3 COMPLETE WORKSPACE) ==================== */}
         {activeView === 'organizer' && (
-          <div className="flex-1 flex flex-col min-h-0 bg-[#07111e]">
+          <div className="flex-1 flex flex-col min-h-0 bg-[#111214]">
             {!sourceSet ? (
               <div className="flex-1 flex flex-col items-center justify-center gap-4 p-8">
-                <Folder className="w-12 h-12 text-[#0ea5e9]" />
-                <p className="text-sm text-slate-300">{t.noSetLoaded}</p>
+                <Folder className="w-12 h-12 text-[#eab308]" />
+                <p className="text-sm text-zinc-300">{t.noSetLoaded}</p>
                 <div className="flex gap-3">
-                  <button onClick={() => sourceFolderInputRef.current?.click()} className="px-5 py-2.5 bg-[#0ea5e9] text-white font-bold text-xs rounded-xl">{t.loadFolder}</button>
-                  <button onClick={() => sourceZipInputRef.current?.click()} className="px-5 py-2.5 bg-[#102036] border border-[#1f395c] text-white font-bold text-xs rounded-xl">{t.loadZip}</button>
+                  <button onClick={() => sourceFolderInputRef.current?.click()} className="px-5 py-2.5 bg-[#eab308] text-zinc-950 font-bold text-xs rounded-xl">{t.loadFolder}</button>
+                  <button onClick={() => sourceZipInputRef.current?.click()} className="px-5 py-2.5 bg-[#202226] border border-[#343840] text-white font-bold text-xs rounded-xl">{t.loadZip}</button>
                 </div>
               </div>
             ) : (
               <>
                 {/* ORGANIZER TOP TOOLBAR */}
-                <div className="bg-[#0a1728] border-b border-[#1f395c] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs relative">
+                <div className="bg-[#18191c] border-b border-[#343840] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs relative">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="flex items-center bg-[#102036] border border-[#1f395c] rounded-lg p-0.5">
+                    <div className="flex items-center bg-[#202226] border border-[#343840] rounded-lg p-0.5">
                       <button
                         onClick={() => setOrganizerTab('styles')}
-                        className={`px-3 py-1 rounded-md font-bold transition-colors ${organizerTab === 'styles' ? 'bg-[#0ea5e9] text-white' : 'text-slate-400 hover:text-white'}`}
+                        className={`px-3 py-1 rounded-md font-bold transition-colors ${organizerTab === 'styles' ? 'bg-[#eab308] text-zinc-950' : 'text-zinc-400 hover:text-zinc-950'}`}
                       >
                         Ритми
                       </button>
                       <button
                         onClick={() => setOrganizerTab('kbs')}
-                        className={`px-3 py-1 rounded-md font-bold transition-colors ${organizerTab === 'kbs' ? 'bg-[#0ea5e9] text-white' : 'text-slate-400 hover:text-white'}`}
+                        className={`px-3 py-1 rounded-md font-bold transition-colors ${organizerTab === 'kbs' ? 'bg-[#eab308] text-zinc-950' : 'text-zinc-400 hover:text-zinc-950'}`}
                       >
                         Keyboard Set-ови
                       </button>
                     </div>
 
                     <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
+                      <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2" />
                       <input
                         type="text"
                         value={organizerSearch}
                         onChange={e => setOrganizerSearch(e.target.value)}
                         placeholder="Пребарај по име..."
-                        className="bg-[#102036] border border-[#1f395c] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white w-44 focus:outline-none focus:border-[#0ea5e9]"
+                        className="bg-[#202226] border border-[#343840] rounded-lg pl-8 pr-3 py-1.5 text-xs text-white w-44 focus:outline-none focus:border-[#eab308]"
                       />
                     </div>
 
@@ -4279,7 +4376,7 @@ export default function App() {
                         onClick={handleUndo}
                         disabled={undoStack.length === 0}
                         title="Врати назад (Undo)"
-                        className="p-1.5 rounded-lg bg-[#102036] border border-[#1f395c] text-slate-300 hover:text-white disabled:opacity-35"
+                        className="p-1.5 rounded-lg bg-[#202226] border border-[#343840] text-zinc-300 hover:text-white disabled:opacity-35"
                       >
                         <Undo2 className="w-3.5 h-3.5" />
                       </button>
@@ -4287,7 +4384,7 @@ export default function App() {
                         onClick={handleRedo}
                         disabled={redoStack.length === 0}
                         title="Повтори (Redo)"
-                        className="p-1.5 rounded-lg bg-[#102036] border border-[#1f395c] text-slate-300 hover:text-white disabled:opacity-35"
+                        className="p-1.5 rounded-lg bg-[#202226] border border-[#343840] text-zinc-300 hover:text-white disabled:opacity-35"
                       >
                         <Redo2 className="w-3.5 h-3.5" />
                       </button>
@@ -4297,8 +4394,8 @@ export default function App() {
                       onClick={() => setOrganizerTab(prev => (prev === 'logs' ? 'styles' : 'logs'))}
                       className={`px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 font-semibold ${
                         organizerTab === 'logs'
-                          ? 'bg-[#0ea5e9] border-[#0ea5e9] text-white'
-                          : 'bg-[#102036] border-[#1f395c] text-slate-300 hover:text-white'
+                          ? 'bg-[#eab308] border-[#eab308] text-zinc-950'
+                          : 'bg-[#202226] border-[#343840] text-zinc-300 hover:text-white'
                       }`}
                     >
                       <History className="w-3.5 h-3.5" /> Логови
@@ -4307,12 +4404,12 @@ export default function App() {
                     <div className="relative">
                       <button
                         onClick={() => setShowToolsDropdown(v => !v)}
-                        className="px-2.5 py-1.5 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] rounded-lg text-slate-200 font-semibold flex items-center gap-1"
+                        className="px-2.5 py-1.5 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] rounded-lg text-zinc-200 font-semibold flex items-center gap-1"
                       >
-                        <Sliders className="w-3.5 h-3.5 text-[#0ea5e9]" /> Алатки <ChevronDown className="w-3 h-3" />
+                        <Sliders className="w-3.5 h-3.5 text-[#eab308]" /> Алатки <ChevronDown className="w-3 h-3" />
                       </button>
                       {showToolsDropdown && (
-                        <div className="absolute left-0 mt-1 w-56 bg-[#102036] border border-[#1f395c] rounded-xl shadow-2xl z-40 py-1.5 flex flex-col">
+                        <div className="absolute left-0 mt-1 w-56 bg-[#202226] border border-[#343840] rounded-xl shadow-2xl z-40 py-1.5 flex flex-col">
                           {[
                             { label: 'Пренеси во друг сет (Лево / Десно)', action: () => setActiveView('transfer') },
                             { label: 'GA Нивелатор', action: () => setActiveView('normalizer') },
@@ -4324,12 +4421,12 @@ export default function App() {
                             <button
                               key={item.label}
                               onClick={() => { setShowToolsDropdown(false); item.action(); }}
-                              className="px-3.5 py-2 text-left text-xs text-slate-200 hover:bg-[#192e4b] hover:text-white"
+                              className="px-3.5 py-2 text-left text-xs text-zinc-200 hover:bg-[#2a2d33] hover:text-white"
                             >
                               {item.label}
                             </button>
                           ))}
-                          <div className="border-t border-[#1f395c] my-1"></div>
+                          <div className="border-t border-[#343840] my-1"></div>
                           <button
                             onClick={() => {
                               setShowToolsDropdown(false);
@@ -4351,7 +4448,7 @@ export default function App() {
                               setEditsCount(c => c + removed);
                               notify('success', `Исчистени ${removed} дупликат ритми.`);
                             }}
-                            className="px-3.5 py-2 text-left text-xs text-amber-300 hover:bg-[#192e4b]"
+                            className="px-3.5 py-2 text-left text-xs text-amber-300 hover:bg-[#2a2d33]"
                           >
                             Исчисти дупликати ({duplicatesCount})
                           </button>
@@ -4361,7 +4458,7 @@ export default function App() {
 
                     <button
                       onClick={() => setShowBatchRenameModal(true)}
-                      className="px-3 py-1.5 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] rounded-lg text-slate-200 font-semibold"
+                      className="px-3 py-1.5 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] rounded-lg text-zinc-200 font-semibold"
                     >
                       Преименувај повеќе
                     </button>
@@ -4377,7 +4474,7 @@ export default function App() {
                         notify('info', `Отстранети ${count} ритми од сетот.`);
                       }}
                       disabled={organizerSelectedIds.size === 0}
-                      className="px-3 py-1.5 bg-[#102036] border border-[#1f395c] rounded-lg text-slate-300 hover:text-rose-300 disabled:opacity-40"
+                      className="px-3 py-1.5 bg-[#202226] border border-[#343840] rounded-lg text-zinc-300 hover:text-rose-300 disabled:opacity-40"
                     >
                       Острани ги избраните{organizerSelectedIds.size > 0 ? ` (${organizerSelectedIds.size})` : ''}
                     </button>
@@ -4386,25 +4483,25 @@ export default function App() {
                         setNewBankDraft(`USER${String(sourceBanksList.length + 1).padStart(2, '0')}`);
                         setShowNewBankModal(true);
                       }}
-                      className="px-3 py-1.5 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] rounded-lg text-white font-semibold"
+                      className="px-3 py-1.5 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] rounded-lg text-white font-semibold"
                     >
                       Нова банка
                     </button>
                   </div>
 
                   <div className="flex items-center gap-3 text-xs font-mono relative">
-                    <span className="text-slate-300 font-bold">
-                      {organizerTab === 'kbs' ? sourceSet.performances.length : sourceSet.styles.length} <span className="text-slate-500 font-normal">ставки</span>
+                    <span className="text-zinc-300 font-bold">
+                      {organizerTab === 'kbs' ? sourceSet.performances.length : sourceSet.styles.length} <span className="text-zinc-500 font-normal">ставки</span>
                     </span>
                     <button
                       onClick={() => setShowOrganizerInfo(v => !v)}
-                      className="text-slate-400 hover:text-white"
+                      className="text-zinc-400 hover:text-white"
                       title="Информации за распоредување"
                     >
                       <Info className="w-4 h-4" />
                     </button>
                     {showOrganizerInfo && (
-                      <div className="absolute right-0 top-8 w-72 bg-[#102036] border border-[#0ea5e9]/40 rounded-xl p-3 text-[11px] font-sans text-slate-300 shadow-2xl z-40">
+                      <div className="absolute right-0 top-8 w-72 bg-[#202226] border border-[#eab308]/40 rounded-xl p-3 text-[11px] font-sans text-zinc-300 shadow-2xl z-40">
                         Кликнете ритам за бинарен преглед/Hex, кликнете на иконата за молив за преименување, или влечете (Drag & Drop) ритам во друг празен слот или банка.
                       </div>
                     )}
@@ -4417,7 +4514,7 @@ export default function App() {
                 {/* BODY: LEFT BANKS SIDEBAR + CENTER STACKED PAGE CARDS + RIGHT RITAM STATS */}
                 <div className="flex-1 flex min-h-0 overflow-hidden">
                   {/* LEFT BANKS SIDEBAR WITH FILL BARS */}
-                  <div className="w-52 bg-[#0a1728] border-r border-[#192e4b] overflow-y-auto p-2.5 flex flex-col gap-1 shrink-0">
+                  <div className="w-52 bg-[#18191c] border-r border-[#2a2d33] overflow-y-auto p-2.5 flex flex-col gap-1 shrink-0">
                     {(organizerTab === 'kbs'
                       ? (() => {
                           const map = new Map<string, number>();
@@ -4437,16 +4534,16 @@ export default function App() {
                             el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                           }}
                           className={`px-2.5 py-2 rounded-lg text-left transition-colors flex flex-col gap-1 ${
-                            isActive ? 'bg-[#192e4b] text-white' : 'hover:bg-[#102036] text-slate-300'
+                            isActive ? 'bg-[#2a2d33] text-white' : 'hover:bg-[#202226] text-zinc-300'
                           }`}
                         >
                           <div className="flex items-center justify-between text-xs font-bold w-full">
                             <span className="truncate">{b.name}</span>
-                            <span className="text-[10px] font-mono text-slate-400">{b.count}</span>
+                            <span className="text-[10px] font-mono text-zinc-400">{b.count}</span>
                           </div>
-                          <div className="w-full h-[2px] bg-[#192e4b] rounded-full overflow-hidden">
+                          <div className="w-full h-[2px] bg-[#2a2d33] rounded-full overflow-hidden">
                             <div
-                              className={`h-full ${isActive ? 'bg-[#0ea5e9]' : 'bg-slate-400/70'}`}
+                              className={`h-full ${isActive ? 'bg-[#eab308]' : 'bg-zinc-400/70'}`}
                               style={{ width: `${Math.max(4, fillPct)}%` }}
                             />
                           </div>
@@ -4458,10 +4555,10 @@ export default function App() {
                   {/* CENTER WORKSPACE: ALL BANKS WITH 10-SLOT PAGE CARDS (2 COLS x 5 ROWS) */}
                   <div className="flex-1 p-5 overflow-y-auto flex flex-col gap-7">
                     {organizerTab === 'logs' ? (
-                      <div className="bg-[#102036] border border-[#1f395c] rounded-2xl p-4 font-mono text-[11px] text-slate-300 flex flex-col gap-2">
-                        <div className="flex items-center justify-between border-b border-[#1f395c] pb-2">
+                      <div className="bg-[#202226] border border-[#343840] rounded-2xl p-4 font-mono text-[11px] text-zinc-300 flex flex-col gap-2">
+                        <div className="flex items-center justify-between border-b border-[#343840] pb-2">
                           <span className="font-bold text-white uppercase">Логови на активности ({conversionLogs.length})</span>
-                          <button onClick={() => setOrganizerTab('styles')} className="px-2.5 py-1 bg-[#0ea5e9] text-white rounded text-[11px] font-sans font-bold">Назад кон ритми</button>
+                          <button onClick={() => setOrganizerTab('styles')} className="px-2.5 py-1 bg-[#eab308] text-zinc-950 rounded text-[11px] font-sans font-bold">Назад кон ритми</button>
                         </div>
                         {conversionLogs.length === 0 ? 'Нема активности сè уште.' : conversionLogs.map((l, i) => <div key={i}>{l}</div>)}
                       </div>
@@ -4476,24 +4573,24 @@ export default function App() {
                           kbsByBank.set(p.bankName, arr);
                         });
                         if (kbsByBank.size === 0) {
-                          return <div className="py-16 text-center text-xs text-slate-500 font-mono">Нема пронајдено Keyboard Set-ови во овој сет.</div>;
+                          return <div className="py-16 text-center text-xs text-zinc-500 font-mono">Нема пронајдено Keyboard Set-ови во овој сет.</div>;
                         }
                         return Array.from(kbsByBank.entries()).map(([bankName, items]) => {
                           const totalPages = Math.max(1, Math.ceil(items.length / 10));
                           return (
                             <section key={bankName} id={`org-bank-${encodeURIComponent(bankName)}`} className="flex flex-col gap-3">
-                              <div className="flex items-center justify-between border-b border-[#1f395c]/60 pb-1.5">
+                              <div className="flex items-center justify-between border-b border-[#343840]/60 pb-1.5">
                                 <div className="flex items-baseline gap-2.5">
                                   <h3 className="text-sm font-black text-white">{bankName}</h3>
-                                  <span className="text-xs font-mono text-slate-500">{items.length}</span>
+                                  <span className="text-xs font-mono text-zinc-500">{items.length}</span>
                                 </div>
                               </div>
                               <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-3">
                                 {Array.from({ length: totalPages }).map((_, pageIdx) => {
                                   const pageBase = pageIdx * 10;
                                   return (
-                                    <div key={pageIdx} className="bg-[#102036] border border-[#1f395c] rounded-xl overflow-hidden flex flex-col">
-                                      <div className="grid grid-cols-2 divide-x divide-[#1f395c]/70 p-2 gap-x-2">
+                                    <div key={pageIdx} className="bg-[#202226] border border-[#343840] rounded-xl overflow-hidden flex flex-col">
+                                      <div className="grid grid-cols-2 divide-x divide-[#343840]/70 p-2 gap-x-2">
                                         {[0, 1].map(col => (
                                           <div key={col} className="flex flex-col gap-1 px-1">
                                             {Array.from({ length: 5 }).map((__, row) => {
@@ -4502,11 +4599,11 @@ export default function App() {
                                               const kb = items[absIdx];
                                               return (
                                                 <div key={slotOffset} className="h-7 px-1.5 rounded flex items-center gap-1.5 text-xs">
-                                                  <span className="font-mono text-[10px] text-slate-500 w-4 text-right shrink-0">{absIdx + 1}</span>
+                                                  <span className="font-mono text-[10px] text-zinc-500 w-4 text-right shrink-0">{absIdx + 1}</span>
                                                   {kb ? (
                                                     <span className="font-bold text-white truncate">{kb.name}</span>
                                                   ) : (
-                                                    <span className="text-slate-600 text-[11px]">— празно —</span>
+                                                    <span className="text-zinc-600 text-[11px]">— празно —</span>
                                                   )}
                                                 </div>
                                               );
@@ -4514,12 +4611,12 @@ export default function App() {
                                           </div>
                                         ))}
                                       </div>
-                                      <div className="grid grid-flow-col auto-cols-fr border-t border-[#1f395c] bg-[#0a1728]/80 text-[10px] font-mono">
+                                      <div className="grid grid-flow-col auto-cols-fr border-t border-[#343840] bg-[#18191c]/80 text-[10px] font-mono">
                                         {Array.from({ length: totalPages }).map((__, pNum) => (
                                           <div
                                             key={pNum}
                                             className={`py-1 text-center ${
-                                              pNum === pageIdx ? 'border-t-2 border-[#0ea5e9] text-white font-bold bg-[#102036]' : 'text-slate-500'
+                                              pNum === pageIdx ? 'border-t-2 border-[#eab308] text-white font-bold bg-[#202226]' : 'text-zinc-500'
                                             }`}
                                           >
                                             {pNum + 1}
@@ -4543,25 +4640,25 @@ export default function App() {
                         });
                         if (sourceBanksList.length === 0) {
                           return (
-                            <div className="py-12 px-6 max-w-xl mx-auto my-auto bg-[#102036] border border-[#1f395c] rounded-2xl flex flex-col items-center text-center gap-3">
+                            <div className="py-12 px-6 max-w-xl mx-auto my-auto bg-[#202226] border border-[#343840] rounded-2xl flex flex-col items-center text-center gap-3">
                               <AlertCircle className="w-10 h-10 text-amber-400" />
                               <h3 className="text-sm font-bold text-white">Во папката "{sourceSet.setName}" не се пронајдени ритми (.STY / .STG)</h3>
-                              <p className="text-xs text-slate-400 leading-relaxed">
+                              <p className="text-xs text-zinc-400 leading-relaxed">
                                 Вчитани се {sourceSet.rawFilesCount} фајлови ({sourceSet.performances.length} Keyboard Set-ови, {sourceSet.sounds.length} звуци/семплови).
                                 Осигурете се дека ја избирате главната <strong>.SET</strong> или <strong>.KST</strong> папка (која содржи <code>STYLE/</code>).
                               </p>
                               <div className="flex flex-wrap justify-center gap-2 mt-1">
                                 {sourceSet.performances.length > 0 && (
-                                  <button onClick={() => setOrganizerTab('kbs')} className="px-3.5 py-2 bg-[#0ea5e9] text-white font-bold text-xs rounded-xl">
+                                  <button onClick={() => setOrganizerTab('kbs')} className="px-3.5 py-2 bg-[#eab308] text-zinc-950 font-bold text-xs rounded-xl">
                                     Отвори Keyboard Set-ови ({sourceSet.performances.length})
                                   </button>
                                 )}
                                 {sourceSet.sounds.length > 0 && (
-                                  <button onClick={() => setActiveView('samples')} className="px-3.5 py-2 bg-[#0a1728] border border-[#1f395c] text-slate-200 font-bold text-xs rounded-xl">
+                                  <button onClick={() => setActiveView('samples')} className="px-3.5 py-2 bg-[#18191c] border border-[#343840] text-zinc-200 font-bold text-xs rounded-xl">
                                     Отвори Семплови ({sourceSet.sounds.length})
                                   </button>
                                 )}
-                                <button onClick={() => sourceFolderInputRef.current?.click()} className="px-3.5 py-2 bg-[#0a1728] border border-[#1f395c] text-white font-bold text-xs rounded-xl">
+                                <button onClick={() => sourceFolderInputRef.current?.click()} className="px-3.5 py-2 bg-[#18191c] border border-[#343840] text-white font-bold text-xs rounded-xl">
                                   Избери друга .SET / .KST папка
                                 </button>
                               </div>
@@ -4569,7 +4666,7 @@ export default function App() {
                           );
                         }
                         if (banksToShow.length === 0) {
-                          return <div className="py-16 text-center text-xs text-slate-500 font-mono">Нема ритми што одговараат на пребарувањето.</div>;
+                          return <div className="py-16 text-center text-xs text-zinc-500 font-mono">Нема ритми што одговараат на пребарувањето.</div>;
                         }
                         return banksToShow.map(b => {
                           const bankStyles = sourceSet.styles.filter(s => {
@@ -4584,7 +4681,7 @@ export default function App() {
                           return (
                             <section key={b.name} id={`org-bank-${encodeURIComponent(b.name)}`} className="flex flex-col gap-2.5">
                               {/* BANK SECTION HEADER */}
-                              <div className="flex items-center justify-between border-b border-[#1f395c]/60 pb-1.5">
+                              <div className="flex items-center justify-between border-b border-[#343840]/60 pb-1.5">
                                 <div className="flex items-center gap-2.5">
                                   {isRenamingThisBank ? (
                                     <input
@@ -4608,12 +4705,12 @@ export default function App() {
                                         }
                                       }}
                                       onBlur={() => setRenamingBankName(null)}
-                                      className="bg-[#102036] border border-[#0ea5e9] rounded px-2 py-0.5 text-sm font-bold text-white"
+                                      className="bg-[#202226] border border-[#eab308] rounded px-2 py-0.5 text-sm font-bold text-white"
                                     />
                                   ) : (
                                     <h3 className="text-sm font-black text-white">{b.name}</h3>
                                   )}
-                                  <span className="text-xs font-mono text-slate-500">{bankStyles.length}</span>
+                                  <span className="text-xs font-mono text-zinc-500">{bankStyles.length}</span>
                                 </div>
 
                                 <div className="flex items-center gap-1.5">
@@ -4622,7 +4719,7 @@ export default function App() {
                                       setRenamingBankName(b.name);
                                       setBankRenameDraft(b.name);
                                     }}
-                                    className="px-2.5 py-1 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] rounded text-[11px] text-slate-300 font-semibold"
+                                    className="px-2.5 py-1 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] rounded text-[11px] text-zinc-300 font-semibold"
                                   >
                                     Име
                                   </button>
@@ -4633,7 +4730,7 @@ export default function App() {
                                         [b.name]: (prev[b.name] || minPages) + 1,
                                       }));
                                     }}
-                                    className="px-2.5 py-1 bg-[#102036] hover:bg-[#192e4b] border border-[#1f395c] rounded text-[11px] text-slate-300 font-semibold"
+                                    className="px-2.5 py-1 bg-[#202226] hover:bg-[#2a2d33] border border-[#343840] rounded text-[11px] text-zinc-300 font-semibold"
                                   >
                                     + Страница
                                   </button>
@@ -4645,8 +4742,8 @@ export default function App() {
                                 {Array.from({ length: totalPages }).map((_, pageIdx) => {
                                   const pageBase = pageIdx * 10;
                                   return (
-                                    <div key={pageIdx} className="bg-[#102036] border border-[#1f395c] rounded-xl overflow-hidden flex flex-col shadow-sm">
-                                      <div className="grid grid-cols-2 divide-x divide-[#1f395c]/60 p-2 gap-x-2">
+                                    <div key={pageIdx} className="bg-[#202226] border border-[#343840] rounded-xl overflow-hidden flex flex-col shadow-sm">
+                                      <div className="grid grid-cols-2 divide-x divide-[#343840]/60 p-2 gap-x-2">
                                         {[0, 1].map(col => (
                                           <div key={col} className="flex flex-col gap-0.5 px-1">
                                             {Array.from({ length: 5 }).map((__, row) => {
@@ -4675,7 +4772,7 @@ export default function App() {
                                                       setDraggedOrgStyle(null);
                                                       notify('info', `Преместен "${draggedOrgStyle.name}" во банка "${b.name}".`);
                                                     }}
-                                                    className="h-7 px-1.5 rounded flex items-center gap-1.5 text-[11px] text-slate-600 hover:bg-[#0a1728]/50"
+                                                    className="h-7 px-1.5 rounded flex items-center gap-1.5 text-[11px] text-zinc-600 hover:bg-[#18191c]/50"
                                                   >
                                                     <span className="font-mono text-[10px] w-4 text-right shrink-0">{absIdx + 1}</span>
                                                     <span className="truncate">— празно —</span>
@@ -4714,7 +4811,7 @@ export default function App() {
                                                   }}
                                                   onClick={() => !isRenamingThis && setInspectStyle(st)}
                                                   className={`group h-7 px-1.5 rounded flex items-center justify-between gap-1 text-xs cursor-pointer transition-colors ${
-                                                    sel ? 'bg-[#0ea5e9]/20 text-white' : 'hover:bg-[#192e4b]/70 text-slate-100'
+                                                    sel ? 'bg-[#eab308]/20 text-white' : 'hover:bg-[#2a2d33]/70 text-zinc-100'
                                                   }`}
                                                 >
                                                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -4731,10 +4828,10 @@ export default function App() {
                                                       }}
                                                       title="Избери ритам"
                                                       className={`w-1.5 h-1.5 rounded-full shrink-0 transition-transform ${
-                                                        sel ? 'bg-[#0ea5e9] scale-125' : 'bg-slate-400/60 group-hover:bg-[#0ea5e9]'
+                                                        sel ? 'bg-[#eab308] scale-125' : 'bg-zinc-400/60 group-hover:bg-[#eab308]'
                                                       }`}
                                                     />
-                                                    <span className="font-mono text-[10px] text-slate-500 w-4 text-right shrink-0">{absIdx + 1}</span>
+                                                    <span className="font-mono text-[10px] text-zinc-500 w-4 text-right shrink-0">{absIdx + 1}</span>
                                                     {isRenamingThis ? (
                                                       <input
                                                         autoFocus
@@ -4751,7 +4848,7 @@ export default function App() {
                                                           }
                                                         }}
                                                         onBlur={() => setRenamingStyleId(null)}
-                                                        className="bg-[#0a1728] border border-[#0ea5e9] rounded px-1 py-0 text-white text-[11px] w-full"
+                                                        className="bg-[#18191c] border border-[#eab308] rounded px-1 py-0 text-white text-[11px] w-full"
                                                       />
                                                     ) : (
                                                       <span
@@ -4791,7 +4888,7 @@ export default function App() {
                                                           setRenamingStyleId(st.id);
                                                           setRenameDraft(st.name);
                                                         }}
-                                                        className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-400 hover:text-[#0ea5e9] shrink-0"
+                                                        className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-400 hover:text-[#eab308] shrink-0"
                                                         title="Преименувај"
                                                       >
                                                         <Edit3 className="w-2.5 h-2.5" />
@@ -4806,14 +4903,14 @@ export default function App() {
                                       </div>
 
                                       {/* PAGE CARD FOOTER STRIP */}
-                                      <div className="grid grid-flow-col auto-cols-fr border-t border-[#1f395c] bg-[#0a1728]/80 text-[10px] font-mono">
+                                      <div className="grid grid-flow-col auto-cols-fr border-t border-[#343840] bg-[#18191c]/80 text-[10px] font-mono">
                                         {Array.from({ length: totalPages }).map((__, pNum) => (
                                           <div
                                             key={pNum}
                                             className={`py-1 text-center ${
                                               pNum === pageIdx
-                                                ? 'border-t-2 border-[#0ea5e9] text-white font-bold bg-[#102036]'
-                                                : 'text-slate-500'
+                                                ? 'border-t-2 border-[#eab308] text-white font-bold bg-[#202226]'
+                                                : 'text-zinc-500'
                                             }`}
                                           >
                                             {pNum + 1}
@@ -4832,34 +4929,34 @@ export default function App() {
                   </div>
 
                   {/* RIGHT SIDEBAR: RITAM STATS CARD */}
-                  <aside className="w-56 bg-[#0a1728] border-l border-[#192e4b] p-4 hidden xl:flex flex-col gap-3 shrink-0">
+                  <aside className="w-56 bg-[#18191c] border-l border-[#2a2d33] p-4 hidden xl:flex flex-col gap-3 shrink-0">
                     <div>
-                      <span className="text-[10px] font-mono font-bold text-[#0ea5e9] uppercase tracking-wider block">
+                      <span className="text-[10px] font-mono font-bold text-[#eab308] uppercase tracking-wider block">
                         {organizerTab === 'kbs' ? 'KEYBOARD SET' : 'РИТАМ'}
                       </span>
                       <strong className="text-sm font-black text-white block truncate mt-0.5">{sourceSet.setName}</strong>
                     </div>
-                    <div className="bg-[#102036] border border-[#1f395c] rounded-xl p-3.5 flex flex-col gap-2.5 text-xs font-mono">
-                      <div className="flex justify-between"><span className="text-slate-400">СТАВКИ</span><strong className="text-white">{sourceSet.styles.length}</strong></div>
-                      <div className="flex justify-between"><span className="text-slate-400">БАНКИ</span><strong className="text-white">{sourceBanksList.length}</strong></div>
-                      <div className="flex justify-between"><span className="text-slate-400">ПРЕИМЕНУВАНО</span><strong className="text-emerald-400">{renamedCount}</strong></div>
-                      <div className="flex justify-between"><span className="text-slate-400">ПРЕМЕСТЕНО</span><strong className="text-emerald-400">{movedCount}</strong></div>
-                      <div className="flex justify-between"><span className="text-slate-400">ОСТРАНЕТИ</span><strong className="text-rose-400">{removedCount}</strong></div>
-                      <div className="flex justify-between"><span className="text-slate-400">ДУПЛИКАТИ</span><strong className="text-amber-400">{duplicatesCount}</strong></div>
-                      <div className="flex justify-between"><span className="text-slate-400">ИЗМЕНИ</span><strong className="text-white">{editsCount}</strong></div>
+                    <div className="bg-[#202226] border border-[#343840] rounded-xl p-3.5 flex flex-col gap-2.5 text-xs font-mono">
+                      <div className="flex justify-between"><span className="text-zinc-400">СТАВКИ</span><strong className="text-white">{sourceSet.styles.length}</strong></div>
+                      <div className="flex justify-between"><span className="text-zinc-400">БАНКИ</span><strong className="text-white">{sourceBanksList.length}</strong></div>
+                      <div className="flex justify-between"><span className="text-zinc-400">ПРЕИМЕНУВАНО</span><strong className="text-emerald-400">{renamedCount}</strong></div>
+                      <div className="flex justify-between"><span className="text-zinc-400">ПРЕМЕСТЕНО</span><strong className="text-emerald-400">{movedCount}</strong></div>
+                      <div className="flex justify-between"><span className="text-zinc-400">ОСТРАНЕТИ</span><strong className="text-rose-400">{removedCount}</strong></div>
+                      <div className="flex justify-between"><span className="text-zinc-400">ДУПЛИКАТИ</span><strong className="text-amber-400">{duplicatesCount}</strong></div>
+                      <div className="flex justify-between"><span className="text-zinc-400">ИЗМЕНИ</span><strong className="text-white">{editsCount}</strong></div>
                     </div>
                   </aside>
                 </div>
 
                 {/* BOTTOM SAVE BAR */}
-                <div className="bg-[#0a1728] border-t border-[#1f395c] px-5 py-3 flex flex-wrap items-center gap-4 shrink-0">
+                <div className="bg-[#18191c] border-t border-[#343840] px-5 py-3 flex flex-wrap items-center gap-4 shrink-0">
                   <div className="flex flex-col gap-1">
-                    <span className="text-[10px] font-mono text-slate-500 uppercase">{t.newSetName}</span>
+                    <span className="text-[10px] font-mono text-zinc-500 uppercase">{t.newSetName}</span>
                     <input
                       type="text"
                       value={exportName}
                       onChange={e => setExportName(e.target.value)}
-                      className="bg-[#102036] border border-[#1f395c] rounded-lg px-3 py-1.5 text-xs text-white font-bold w-60"
+                      className="bg-[#202226] border border-[#343840] rounded-lg px-3 py-1.5 text-xs text-white font-bold w-60"
                     />
                   </div>
 
@@ -4872,7 +4969,7 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => handleExportZip('source')}
-                    className="flex-1 min-w-[220px] py-2.5 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-black text-xs rounded-xl shadow-lg flex items-center justify-center gap-2"
+                    className="flex-1 min-w-[220px] py-2.5 bg-[#eab308] hover:bg-[#ca8a04] text-zinc-950 font-black text-xs rounded-xl shadow-lg flex items-center justify-center gap-2"
                   >
                     <Download className="w-4 h-4" /> {t.saveNewSet} ({sourceSizeMb.toFixed(1)} MB)
                   </button>
@@ -4886,7 +4983,7 @@ export default function App() {
         {activeView === 'compare' && (
           <div className="flex-1 p-6 flex flex-col gap-4 overflow-y-auto">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-base font-bold text-white flex items-center gap-2"><Database className="w-5 h-5 text-[#0ea5e9]" /> Споредба на сетови (Лево vs Десно)</h2>
+              <h2 className="text-base font-bold text-white flex items-center gap-2"><Database className="w-5 h-5 text-[#eab308]" /> Споредба на сетови (Лево vs Десно)</h2>
               {sourceSet && (
                 <button
                   onClick={() => {
@@ -4895,21 +4992,21 @@ export default function App() {
                     transferStylesIntoTarget(missing, selectedTargetBank);
                     setActiveView('transfer');
                   }}
-                  className="px-4 py-2 bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold text-xs rounded-xl"
+                  className="px-4 py-2 bg-[#eab308] hover:bg-[#ca8a04] text-zinc-950 font-bold text-xs rounded-xl"
                 >
                   Пренеси ги само новите во десниот сет
                 </button>
               )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-[#102036] border border-[#1f395c] rounded-2xl p-5 flex flex-col gap-3">
-                <h3 className="text-xs font-mono font-bold text-[#0ea5e9]">ИЗВОРЕН СЕТ (ЛЕВО): {sourceSet?.setName || 'Нема'}</h3>
-                <p className="text-xs text-slate-400">Ритми: {sourceSet?.styles.length || 0} · Звуци: {sourceSet?.sounds.length || 0} · {sourceSizeMb.toFixed(1)} MB</p>
+              <div className="bg-[#202226] border border-[#343840] rounded-2xl p-5 flex flex-col gap-3">
+                <h3 className="text-xs font-mono font-bold text-[#eab308]">ИЗВОРЕН СЕТ (ЛЕВО): {sourceSet?.setName || 'Нема'}</h3>
+                <p className="text-xs text-zinc-400">Ритми: {sourceSet?.styles.length || 0} · Звуци: {sourceSet?.sounds.length || 0} · {sourceSizeMb.toFixed(1)} MB</p>
                 <div className="max-h-72 overflow-y-auto flex flex-col gap-1 text-xs">
                   {(sourceSet?.styles || []).slice(0, 60).map(st => {
                     const existsInTarget = targetAllTransferredStyles.some(x => x.style.name.toLowerCase() === st.name.toLowerCase());
                     return (
-                      <div key={st.id} className="px-2.5 py-1.5 bg-[#0a1728] rounded flex justify-between items-center">
+                      <div key={st.id} className="px-2.5 py-1.5 bg-[#18191c] rounded flex justify-between items-center">
                         <span className="truncate text-white">{st.name}</span>
                         <span className={`text-[10px] font-mono ${existsInTarget ? 'text-emerald-400' : 'text-amber-400'}`}>
                           {existsInTarget ? 'Има и десно' : 'Само лево'}
@@ -4919,14 +5016,14 @@ export default function App() {
                   })}
                 </div>
               </div>
-              <div className="bg-[#102036] border border-[#1f395c] rounded-2xl p-5 flex flex-col gap-3">
+              <div className="bg-[#202226] border border-[#343840] rounded-2xl p-5 flex flex-col gap-3">
                 <h3 className="text-xs font-mono font-bold text-emerald-400">ЦЕЛЕН СЕТ (ДЕСНО): {targetSet?.setName || 'Нов сет'}</h3>
-                <p className="text-xs text-slate-400">Ритми: {targetAllTransferredStyles.length} · Модел: {targetModel} · {targetRamUsedMb.toFixed(1)} MB</p>
+                <p className="text-xs text-zinc-400">Ритми: {targetAllTransferredStyles.length} · Модел: {targetModel} · {targetRamUsedMb.toFixed(1)} MB</p>
                 <div className="max-h-72 overflow-y-auto flex flex-col gap-1 text-xs">
                   {targetAllTransferredStyles.slice(0, 60).map(({ bank, slotIdx, style }) => (
-                    <div key={`${bank}_${slotIdx}`} className="px-2.5 py-1.5 bg-[#0a1728] rounded flex justify-between items-center">
+                    <div key={`${bank}_${slotIdx}`} className="px-2.5 py-1.5 bg-[#18191c] rounded flex justify-between items-center">
                       <span className="truncate text-white">{style.name}</span>
-                      <span className="text-[10px] font-mono text-slate-400">{bank} #{slotIdx + 1}</span>
+                      <span className="text-[10px] font-mono text-zinc-400">{bank} #{slotIdx + 1}</span>
                     </div>
                   ))}
                 </div>
@@ -4981,16 +5078,16 @@ export default function App() {
       {/* STYLE DETAIL & RAW HEX DUMP MODAL */}
       {inspectStyle && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#102036] border border-[#0ea5e9]/40 rounded-2xl max-w-3xl w-full p-6 shadow-2xl flex flex-col gap-4 relative">
-            <button onClick={() => setInspectStyle(null)} className="absolute top-4 right-4 p-2 rounded-lg bg-[#0a1728] text-slate-300 hover:text-white">
+          <div className="bg-[#202226] border border-[#eab308]/40 rounded-2xl max-w-3xl w-full p-6 shadow-2xl flex flex-col gap-4 relative">
+            <button onClick={() => setInspectStyle(null)} className="absolute top-4 right-4 p-2 rounded-lg bg-[#18191c] text-zinc-300 hover:text-white">
               <X className="w-4 h-4" />
             </button>
-            <div className="flex items-center justify-between gap-3 border-b border-[#1f395c] pb-3 pr-10">
+            <div className="flex items-center justify-between gap-3 border-b border-[#343840] pb-3 pr-10">
               <div className="flex items-center gap-3 min-w-0">
-                <Disc className="w-6 h-6 text-[#0ea5e9] shrink-0" />
+                <Disc className="w-6 h-6 text-[#eab308] shrink-0" />
                 <div className="min-w-0">
                   <h2 className="text-base font-bold text-white truncate">{inspectStyle.name}</h2>
-                  <p className="text-xs text-slate-400 font-mono truncate">{inspectStyle.fullPath} · {inspectStyle.fileSize} bytes</p>
+                  <p className="text-xs text-zinc-400 font-mono truncate">{inspectStyle.fullPath} · {inspectStyle.fileSize} bytes</p>
                 </div>
               </div>
               <button
@@ -5012,32 +5109,32 @@ export default function App() {
             )}
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono text-xs">
-              <div className="bg-[#0a1728] p-3 rounded-xl border border-[#1f395c]">
-                <span className="text-slate-500 block text-[10px]">TEMPO</span>
-                <span className="text-[#0ea5e9] font-bold">{inspectStyle.tempo ? `${inspectStyle.tempo} BPM` : 'N/A'}</span>
+              <div className="bg-[#18191c] p-3 rounded-xl border border-[#343840]">
+                <span className="text-zinc-500 block text-[10px]">TEMPO</span>
+                <span className="text-[#eab308] font-bold">{inspectStyle.tempo ? `${inspectStyle.tempo} BPM` : 'N/A'}</span>
               </div>
-              <div className="bg-[#0a1728] p-3 rounded-xl border border-[#1f395c]">
-                <span className="text-slate-500 block text-[10px]">TIME SIGNATURE</span>
+              <div className="bg-[#18191c] p-3 rounded-xl border border-[#343840]">
+                <span className="text-zinc-500 block text-[10px]">TIME SIGNATURE</span>
                 <span className="text-emerald-400 font-bold">{inspectStyle.timeSignature || 'N/A'}</span>
               </div>
-              <div className="bg-[#0a1728] p-3 rounded-xl border border-[#1f395c]">
-                <span className="text-slate-500 block text-[10px]">BANK / VARIATIONS</span>
+              <div className="bg-[#18191c] p-3 rounded-xl border border-[#343840]">
+                <span className="text-zinc-500 block text-[10px]">BANK / VARIATIONS</span>
                 <span className="text-white font-bold">{inspectStyle.bankName} ({inspectStyle.variationsCount} Var)</span>
               </div>
-              <div className="bg-[#0a1728] p-3 rounded-xl border border-[#1f395c]">
-                <span className="text-slate-500 block text-[10px]">ELEMENTS</span>
-                <span className="text-slate-300 font-bold text-[10px]">{inspectStyle.elements.join(', ') || 'N/A'}</span>
+              <div className="bg-[#18191c] p-3 rounded-xl border border-[#343840]">
+                <span className="text-zinc-500 block text-[10px]">ELEMENTS</span>
+                <span className="text-zinc-300 font-bold text-[10px]">{inspectStyle.elements.join(', ') || 'N/A'}</span>
               </div>
             </div>
 
             {inspectStyle.tracks.length > 0 && (
               <div>
-                <h3 className="text-xs font-mono font-bold text-slate-400 uppercase mb-2">Style Tracks (Drums, Perc, Bass, Acc1-5)</h3>
+                <h3 className="text-xs font-mono font-bold text-zinc-400 uppercase mb-2">Style Tracks (Drums, Perc, Bass, Acc1-5)</h3>
                 <div className="grid grid-cols-4 gap-2">
                   {inspectStyle.tracks.map((tr, i) => (
-                    <div key={i} className="bg-[#0a1728] p-2 rounded-lg border border-[#1f395c] text-xs font-mono">
-                      <span className="text-[#0ea5e9] font-bold block">{tr.name}</span>
-                      <span className="text-[10px] text-slate-400">
+                    <div key={i} className="bg-[#18191c] p-2 rounded-lg border border-[#343840] text-xs font-mono">
+                      <span className="text-[#eab308] font-bold block">{tr.name}</span>
+                      <span className="text-[10px] text-zinc-400">
                         {tr.soundNum !== null ? `Prog #${tr.soundNum}` : 'No Prog Change'}
                       </span>
                     </div>
@@ -5047,24 +5144,24 @@ export default function App() {
             )}
 
             {inspectStyle.bundledSummary && (
-              <div className="bg-[#0a1728] p-3 rounded-xl border border-emerald-500/40 flex flex-col gap-1.5 text-xs">
+              <div className="bg-[#18191c] p-3 rounded-xl border border-emerald-500/40 flex flex-col gap-1.5 text-xs">
                 <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase">Поврзани фајлови и подесувања префрлени со стилот</span>
-                <div className="text-[11px] text-slate-200 font-mono">{inspectStyle.bundledSummary.settingsText}</div>
+                <div className="text-[11px] text-zinc-200 font-mono">{inspectStyle.bundledSummary.settingsText}</div>
                 {inspectStyle.bundledSummary.kbsNames.length > 0 && (
-                  <div className="text-[11px] text-slate-300"><strong>Keyboard Sets:</strong> {inspectStyle.bundledSummary.kbsNames.join(', ')}</div>
+                  <div className="text-[11px] text-zinc-300"><strong>Keyboard Sets:</strong> {inspectStyle.bundledSummary.kbsNames.join(', ')}</div>
                 )}
                 {inspectStyle.bundledSummary.pcgNames.length > 0 && (
-                  <div className="text-[11px] text-slate-300"><strong>PCG Звуци:</strong> {inspectStyle.bundledSummary.pcgNames.join(', ')}</div>
+                  <div className="text-[11px] text-zinc-300"><strong>PCG Звуци:</strong> {inspectStyle.bundledSummary.pcgNames.join(', ')}</div>
                 )}
                 {inspectStyle.bundledSummary.sampleNames.length > 0 && (
-                  <div className="text-[11px] text-slate-300"><strong>Семплови:</strong> {inspectStyle.bundledSummary.sampleNames.slice(0, 8).join(', ')}{inspectStyle.bundledSummary.sampleNames.length > 8 ? ` (+${inspectStyle.bundledSummary.sampleNames.length - 8})` : ''}</div>
+                  <div className="text-[11px] text-zinc-300"><strong>Семплови:</strong> {inspectStyle.bundledSummary.sampleNames.slice(0, 8).join(', ')}{inspectStyle.bundledSummary.sampleNames.length > 8 ? ` (+${inspectStyle.bundledSummary.sampleNames.length - 8})` : ''}</div>
                 )}
               </div>
             )}
 
             <div>
-              <h3 className="text-xs font-mono font-bold text-slate-400 uppercase mb-1.5">Raw Hex Dump (First 256 Bytes)</h3>
-              <pre className="bg-[#0a1728] text-emerald-300 p-3 rounded-xl border border-[#1f395c] font-mono text-[10px] overflow-x-auto max-h-44 leading-relaxed">
+              <h3 className="text-xs font-mono font-bold text-zinc-400 uppercase mb-1.5">Raw Hex Dump (First 256 Bytes)</h3>
+              <pre className="bg-[#18191c] text-emerald-300 p-3 rounded-xl border border-[#343840] font-mono text-[10px] overflow-x-auto max-h-44 leading-relaxed">
                 {inspectStyle.hexDump}
               </pre>
             </div>
@@ -5075,17 +5172,17 @@ export default function App() {
       {/* COMPATIBILITY MODAL */}
       {showCompatModal && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#102036] border border-[#1f395c] rounded-2xl max-w-2xl w-full p-6 shadow-2xl flex flex-col gap-4 relative">
-            <button onClick={() => setShowCompatModal(false)} className="absolute top-4 right-4 text-slate-400 hover:text-white"><X className="w-4 h-4" /></button>
+          <div className="bg-[#202226] border border-[#343840] rounded-2xl max-w-2xl w-full p-6 shadow-2xl flex flex-col gap-4 relative">
+            <button onClick={() => setShowCompatModal(false)} className="absolute top-4 right-4 text-zinc-400 hover:text-white"><X className="w-4 h-4" /></button>
             <h2 className="text-base font-bold text-white">{t.compatibility} (Korg Pa300 – Pa5X)</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-80 overflow-y-auto text-xs font-mono">
               {KORG_MODELS.map(m => (
-                <div key={m.id} className="p-3 bg-[#0a1728] border border-[#1f395c] rounded-xl flex justify-between items-center">
+                <div key={m.id} className="p-3 bg-[#18191c] border border-[#343840] rounded-xl flex justify-between items-center">
                   <div>
                     <span className="font-bold text-white block">Korg {m.name}</span>
-                    <span className="text-[10px] text-slate-400">{m.fileFormat} · {m.maxSamples} samples</span>
+                    <span className="text-[10px] text-zinc-400">{m.fileFormat} · {m.maxSamples} samples</span>
                   </div>
-                  <span className="text-[#0ea5e9] font-bold">{m.ramLabel}</span>
+                  <span className="text-[#eab308] font-bold">{m.ramLabel}</span>
                 </div>
               ))}
             </div>
@@ -5096,8 +5193,8 @@ export default function App() {
       {/* GUIDE MODAL */}
       {showGuideModal && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#102036] border border-[#1f395c] rounded-2xl max-w-lg w-full p-6 shadow-2xl flex flex-col gap-3 relative text-xs text-slate-300">
-            <button onClick={() => setShowGuideModal(false)} className="absolute top-4 right-4 text-slate-400 hover:text-white"><X className="w-4 h-4" /></button>
+          <div className="bg-[#202226] border border-[#343840] rounded-2xl max-w-lg w-full p-6 shadow-2xl flex flex-col gap-3 relative text-xs text-zinc-300">
+            <button onClick={() => setShowGuideModal(false)} className="absolute top-4 right-4 text-zinc-400 hover:text-white"><X className="w-4 h-4" /></button>
             <h2 className="text-base font-bold text-white">Упатство за COCESKI PA SET CONVERTER</h2>
             <p>1. Кликнете <strong>{t.loadFolder}</strong> или <strong>{t.loadZip}</strong> (или повлечете папка/ZIP директно) за да го вчитате првиот сет на левата страна.</p>
             <p>2. Отворете ја банката <strong>User 1</strong>, <strong>Сите ритми</strong> или било која банка лево за да ги видите сите ритми од тој сет.</p>
@@ -5108,13 +5205,149 @@ export default function App() {
         </div>
       )}
 
-      {/* OFFLINE LICENSE INFO MODAL */}
-      {showLicenseModal && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#102036] border border-[#1f395c] rounded-2xl max-w-md w-full p-6 shadow-2xl flex flex-col gap-3 relative text-xs text-slate-300">
-            <button onClick={() => setShowLicenseModal(false)} className="absolute top-4 right-4 text-slate-400 hover:text-white"><X className="w-4 h-4" /></button>
-            <h2 className="text-base font-bold text-white">COCESKI STUDIO v3 — 100% Локална обработка</h2>
-            <p>Сите фајлови (.SET, .KST, .STY, .PCG, .ZIP) се читаат и конвертираат директно во вашиот прелистувач без испраќање на сервер.</p>
+      {/* LICENSE CODE & 10-MINUTE DEMO MODAL */}
+      {(showLicenseModal || isDemoExpired) && (
+        <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
+          <div className="bg-[#202226] border border-[#eab308]/50 rounded-2xl max-w-md w-full p-6 shadow-2xl flex flex-col gap-4 relative text-xs text-zinc-300">
+            {!isDemoExpired && (
+              <button
+                onClick={() => {
+                  pendingExportRef.current = null;
+                  setShowLicenseModal(false);
+                }}
+                className="absolute top-4 right-4 p-1.5 rounded-lg bg-[#18191c] text-zinc-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+
+            <div className="flex items-center gap-3 pr-8">
+              <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                activatedLicense
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                  : isDemoExpired
+                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-400'
+                  : 'bg-[#eab308]/15 border-[#eab308]/40 text-[#eab308]'
+              }`}>
+                {activatedLicense ? (
+                  <CheckCircle className="w-5 h-5" />
+                ) : isDemoExpired ? (
+                  <Lock className="w-5 h-5" />
+                ) : (
+                  <KeyRound className="w-5 h-5" />
+                )}
+              </div>
+              <div>
+                <h2 className="text-base font-black text-white">
+                  {activatedLicense
+                    ? 'COCESKI GA STUDIO — PRO Лиценца'
+                    : isDemoExpired
+                    ? 'DEMO времето истече'
+                    : 'Активација со License Code'}
+                </h2>
+                <p className="text-[11px] text-zinc-400">
+                  {activatedLicense
+                    ? 'Целосната верзија е активирана и подготвена за офлајн работа.'
+                    : '100% офлајн активација за зачувување на сетови и неограничена работа'}
+                </p>
+              </div>
+            </div>
+
+            {activatedLicense ? (
+              <div className="bg-[#18191c] border border-emerald-500/40 rounded-xl p-4 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-zinc-400 uppercase font-bold tracking-wider">Активен License Code</span>
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">АКТИВНА</span>
+                </div>
+                <div className="font-mono text-sm font-black text-emerald-400 tracking-wider select-all">
+                  {activatedLicense}
+                </div>
+                <p className="text-[11px] text-zinc-400 leading-relaxed pt-1">
+                  Сите функции, аудио преслушување, едитирање и извоз (.ZIP и Real Export .SET) се трајно отклучени на овој уред.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className={`rounded-xl p-3.5 border leading-relaxed ${
+                  isDemoExpired
+                    ? 'bg-rose-950/35 border-rose-500/40 text-rose-200'
+                    : 'bg-[#18191c] border-[#343840] text-zinc-300'
+                }`}>
+                  {isDemoExpired ? (
+                    <p>
+                      10-минутното целосно функционално <strong>DEMO</strong> време истече. Внесете валиден <strong>License Code</strong> за да продолжите со работа и да ги зачувате вашите сетови.
+                    </p>
+                  ) : licensePromptReason === 'save' ? (
+                    <p>
+                      Во <strong>DEMO</strong> верзијата сите алатки работат целосно 10 минути, но за <strong>зачувување / извоз на сет (.ZIP или Real Export .SET)</strong> потребно е да внесете <strong>License Code</strong>.
+                    </p>
+                  ) : (
+                    <p>
+                      Користите <strong>DEMO верзија</strong> со целосно отклучени алатки (10 минути). За зачувување на сет и трајно отклучување, внесете го вашиот <strong>License Code</strong>.
+                    </p>
+                  )}
+                </div>
+
+                {!isDemoExpired && (
+                  <div className="flex items-center justify-between bg-[#18191c] border border-[#eab308]/30 rounded-lg px-3.5 py-2">
+                    <span className="text-[11px] text-zinc-400">Преостанато DEMO време:</span>
+                    <span className="font-mono text-sm font-black text-[#eab308] tabular-nums">
+                      {formatRemainingTime(demoRemainingMs)}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-2">
+                  <label className="text-[11px] font-bold text-zinc-300 uppercase tracking-wider">
+                    Внесете License Code
+                  </label>
+                  <input
+                    type="text"
+                    value={licenseInput}
+                    onChange={(e) => {
+                      setLicenseInput(e.target.value.toUpperCase());
+                      if (licenseError) setLicenseError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleActivateLicense();
+                      }
+                    }}
+                    placeholder="COCESKI-PA-XXXX-XXXX"
+                    autoFocus
+                    spellCheck={false}
+                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#111214] border border-[#343840] focus:border-[#eab308] focus:outline-none text-white font-mono text-sm tracking-wider placeholder:text-zinc-600"
+                  />
+                  {licenseError && (
+                    <div className="flex items-center gap-1.5 text-[11px] text-rose-400 font-medium">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{licenseError}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  {!isDemoExpired && (
+                    <button
+                      onClick={() => {
+                        pendingExportRef.current = null;
+                        setShowLicenseModal(false);
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-[#18191c] hover:bg-[#2a2d34] border border-[#343840] text-zinc-300 font-semibold"
+                    >
+                      Продолжи со DEMO
+                    </button>
+                  )}
+                  <button
+                    onClick={handleActivateLicense}
+                    className="px-4 py-2 rounded-lg bg-[#eab308] hover:bg-[#ca8a04] text-zinc-950 font-black shadow flex items-center gap-1.5"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" /> Активирај лиценца
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -5122,51 +5355,51 @@ export default function App() {
       {/* OFFLINE PC .EXE & DESKTOP PACKAGING MODAL */}
       {showOfflineExeModal && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#102036] border border-emerald-500/50 rounded-2xl max-w-lg w-full p-6 shadow-2xl flex flex-col gap-4 relative text-xs text-slate-300 max-h-[90vh] overflow-y-auto">
-            <button onClick={() => setShowOfflineExeModal(false)} className="absolute top-4 right-4 p-2 rounded-lg bg-[#0a1728] text-slate-300 hover:text-white">
+          <div className="bg-[#202226] border border-emerald-500/50 rounded-2xl max-w-lg w-full p-6 shadow-2xl flex flex-col gap-4 relative text-xs text-zinc-300 max-h-[90vh] overflow-y-auto">
+            <button onClick={() => setShowOfflineExeModal(false)} className="absolute top-4 right-4 p-2 rounded-lg bg-[#18191c] text-zinc-300 hover:text-white">
               <X className="w-4 h-4" />
             </button>
-            <div className="flex items-center gap-3 border-b border-[#1f395c] pb-3 pr-10">
+            <div className="flex items-center gap-3 border-b border-[#343840] pb-3 pr-10">
               <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
                 <Cpu className="w-5 h-5" />
               </div>
               <div>
                 <h2 className="text-base font-black text-white">Офлајн Windows .EXE & Desktop Апликација</h2>
-                <p className="text-[11px] text-slate-400">Како да ја користите апликацијата офлајн на вашиот PC со директен избор на хардверски аудио драјвери.</p>
+                <p className="text-[11px] text-zinc-400">Како да ја користите апликацијата офлајн на вашиот PC со директен избор на хардверски аудио драјвери.</p>
               </div>
             </div>
 
-            <div className="space-y-3 leading-relaxed text-slate-200">
-              <div className="bg-[#0a1728] border border-[#1f395c] rounded-xl p-3.5 space-y-2">
+            <div className="space-y-3 leading-relaxed text-zinc-200">
+              <div className="bg-[#18191c] border border-[#343840] rounded-xl p-3.5 space-y-2">
                 <strong className="text-emerald-400 block text-sm">1. Аудио плеер за стилови и семплови</strong>
-                <p className="text-slate-300 text-[11px]">
+                <p className="text-zinc-300 text-[11px]">
                   Кликнете ▶ на било кој ритам или семпл за директно слушање преку системскиот аудио излез без потреба од дополнителни драјвери.
                 </p>
               </div>
 
-              <div className="bg-[#0a1728] border border-[#1f395c] rounded-xl p-3.5 space-y-2">
-                <strong className="text-sky-400 block text-sm">2. Инсталација како PWA (Офлајн во Chrome / Edge)</strong>
-                <p className="text-slate-300 text-[11px]">
+              <div className="bg-[#18191c] border border-[#343840] rounded-xl p-3.5 space-y-2">
+                <strong className="text-amber-400 block text-sm">2. Инсталација како PWA (Офлајн во Chrome / Edge)</strong>
+                <p className="text-zinc-300 text-[11px]">
                   Кликнете на копчето за инсталација во адресната лента на прелистувачот (или во менито на Chrome ➔ <em>Install GA Studio v3</em>) за да ја инсталирате апликацијата како самостојна десктоп апликација која работи целосно офлајн без потреба од интернет.
                 </p>
               </div>
 
-              <div className="bg-[#0a1728] border border-[#1f395c] rounded-xl p-3.5 space-y-2">
+              <div className="bg-[#18191c] border border-[#343840] rounded-xl p-3.5 space-y-2">
                 <strong className="text-amber-400 block text-sm">3. Креирање на самостоен Windows .EXE фајл</strong>
-                <p className="text-slate-300 text-[11px]">
-                  Ако ја преземете апликацијата во вашата локална развојна средина, во терминалот извршете ја следнава команда за автоматско генерирање на Windows инсталер и .EXE портбл апликација во папките <code className="text-[#0ea5e9]">release/</code>:
+                <p className="text-zinc-300 text-[11px]">
+                  Ако ја преземете апликацијата во вашата локална развојна средина, во терминалот извршете ја следнава команда за автоматско генерирање на Windows инсталер и .EXE портбл апликација во папките <code className="text-[#eab308]">release/</code>:
                 </p>
-                <div className="bg-[#050b14] border border-[#1f395c] rounded-lg p-2 font-mono text-[11px] text-emerald-300 select-all">
+                <div className="bg-[#0c0d0f] border border-[#343840] rounded-lg p-2 font-mono text-[11px] text-emerald-300 select-all">
                   npm run electron:build
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1f395c]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#343840]">
               <div className="flex items-center gap-2">
                 <button
                   onClick={handleDownloadSingleHtml}
-                  className="px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 text-white font-bold rounded-xl flex items-center gap-1.5 shadow text-xs"
+                  className="px-3.5 py-2 bg-[#eab308] hover:bg-[#eab308] text-zinc-950 font-bold rounded-xl flex items-center gap-1.5 shadow text-xs"
                   title="Преземете еден цел самостоен HTML фајл што работи директно со двоен клик без сервер"
                 >
                   <Download className="w-3.5 h-3.5" /> Преземи 1 HTML (Double-Click)
@@ -5180,7 +5413,7 @@ export default function App() {
               </div>
               <button
                 onClick={() => setShowOfflineExeModal(false)}
-                className="px-4 py-2 bg-[#0a1728] border border-[#1f395c] rounded-xl text-slate-300 hover:text-white text-xs"
+                className="px-4 py-2 bg-[#18191c] border border-[#343840] rounded-xl text-zinc-300 hover:text-white text-xs"
               >
                 Затвори
               </button>
@@ -5192,25 +5425,25 @@ export default function App() {
       {/* BATCH RENAME MODAL */}
       {showBatchRenameModal && sourceSet && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#102036] border border-[#0ea5e9]/40 rounded-2xl max-w-md w-full p-6 shadow-2xl flex flex-col gap-4 relative text-xs">
-            <button onClick={() => setShowBatchRenameModal(false)} className="absolute top-4 right-4 text-slate-400 hover:text-white"><X className="w-4 h-4" /></button>
+          <div className="bg-[#202226] border border-[#eab308]/40 rounded-2xl max-w-md w-full p-6 shadow-2xl flex flex-col gap-4 relative text-xs">
+            <button onClick={() => setShowBatchRenameModal(false)} className="absolute top-4 right-4 text-zinc-400 hover:text-white"><X className="w-4 h-4" /></button>
             <h2 className="text-base font-bold text-white">Преименувај повеќе ритми</h2>
             <div className="flex flex-col gap-3">
               <div>
-                <label className="text-[10px] font-mono text-slate-400 uppercase block mb-1">Најди текст (Find)</label>
-                <input type="text" value={batchFind} onChange={e => setBatchFind(e.target.value)} placeholder="пр. KORG" className="w-full bg-[#0a1728] border border-[#1f395c] rounded-lg px-3 py-2 text-white" />
+                <label className="text-[10px] font-mono text-zinc-400 uppercase block mb-1">Најди текст (Find)</label>
+                <input type="text" value={batchFind} onChange={e => setBatchFind(e.target.value)} placeholder="пр. KORG" className="w-full bg-[#18191c] border border-[#343840] rounded-lg px-3 py-2 text-white" />
               </div>
               <div>
-                <label className="text-[10px] font-mono text-slate-400 uppercase block mb-1">Замени со (Replace)</label>
-                <input type="text" value={batchReplace} onChange={e => setBatchReplace(e.target.value)} placeholder="пр. PA4X" className="w-full bg-[#0a1728] border border-[#1f395c] rounded-lg px-3 py-2 text-white" />
+                <label className="text-[10px] font-mono text-zinc-400 uppercase block mb-1">Замени со (Replace)</label>
+                <input type="text" value={batchReplace} onChange={e => setBatchReplace(e.target.value)} placeholder="пр. PA4X" className="w-full bg-[#18191c] border border-[#343840] rounded-lg px-3 py-2 text-white" />
               </div>
               <div>
-                <label className="text-[10px] font-mono text-slate-400 uppercase block mb-1">Додај префикс на почеток</label>
-                <input type="text" value={batchPrefix} onChange={e => setBatchPrefix(e.target.value)} placeholder="пр. MK_" className="w-full bg-[#0a1728] border border-[#1f395c] rounded-lg px-3 py-2 text-white" />
+                <label className="text-[10px] font-mono text-zinc-400 uppercase block mb-1">Додај префикс на почеток</label>
+                <input type="text" value={batchPrefix} onChange={e => setBatchPrefix(e.target.value)} placeholder="пр. MK_" className="w-full bg-[#18191c] border border-[#343840] rounded-lg px-3 py-2 text-white" />
               </div>
             </div>
             <div className="flex justify-end gap-2">
-              <button onClick={() => setShowBatchRenameModal(false)} className="px-4 py-2 bg-[#0a1728] border border-[#1f395c] rounded-xl text-slate-300">Откажи</button>
+              <button onClick={() => setShowBatchRenameModal(false)} className="px-4 py-2 bg-[#18191c] border border-[#343840] rounded-xl text-zinc-300">Откажи</button>
               <button
                 onClick={() => {
                   pushUndoSnapshot();
@@ -5237,7 +5470,7 @@ export default function App() {
                   setShowBatchRenameModal(false);
                   notify('success', `Преименувани ${changed} ритми.`);
                 }}
-                className="px-4 py-2 bg-[#0ea5e9] text-white font-bold rounded-xl"
+                className="px-4 py-2 bg-[#eab308] text-zinc-950 font-bold rounded-xl"
               >
                 Примени преименување
               </button>
@@ -5249,11 +5482,11 @@ export default function App() {
       {/* NEW BANK MODAL */}
       {showNewBankModal && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#102036] border border-[#0ea5e9]/40 rounded-2xl max-w-sm w-full p-6 shadow-2xl flex flex-col gap-4 relative text-xs">
-            <button onClick={() => setShowNewBankModal(false)} className="absolute top-4 right-4 text-slate-400 hover:text-white"><X className="w-4 h-4" /></button>
+          <div className="bg-[#202226] border border-[#eab308]/40 rounded-2xl max-w-sm w-full p-6 shadow-2xl flex flex-col gap-4 relative text-xs">
+            <button onClick={() => setShowNewBankModal(false)} className="absolute top-4 right-4 text-zinc-400 hover:text-white"><X className="w-4 h-4" /></button>
             <h2 className="text-base font-bold text-white">Креирај нова банка</h2>
             <div>
-              <label className="text-[10px] font-mono text-slate-400 uppercase block mb-1">Име на новата банка</label>
+              <label className="text-[10px] font-mono text-zinc-400 uppercase block mb-1">Име на новата банка</label>
               <input
                 type="text"
                 autoFocus
@@ -5269,11 +5502,11 @@ export default function App() {
                   }
                 }}
                 placeholder="пр. USER04, SVADBA, Favorite 11"
-                className="w-full bg-[#0a1728] border border-[#1f395c] rounded-lg px-3 py-2 text-white font-bold"
+                className="w-full bg-[#18191c] border border-[#343840] rounded-lg px-3 py-2 text-white font-bold"
               />
             </div>
             <div className="flex justify-end gap-2">
-              <button onClick={() => setShowNewBankModal(false)} className="px-4 py-2 bg-[#0a1728] border border-[#1f395c] rounded-xl text-slate-300">Откажи</button>
+              <button onClick={() => setShowNewBankModal(false)} className="px-4 py-2 bg-[#18191c] border border-[#343840] rounded-xl text-zinc-300">Откажи</button>
               <button
                 onClick={() => {
                   const name = newBankDraft.trim();
@@ -5283,7 +5516,7 @@ export default function App() {
                   setShowNewBankModal(false);
                   notify('success', `Креирана нова банка "${name}".`);
                 }}
-                className="px-4 py-2 bg-[#0ea5e9] text-white font-bold rounded-xl"
+                className="px-4 py-2 bg-[#eab308] text-zinc-950 font-bold rounded-xl"
               >
                 Креирај банка
               </button>
@@ -5294,30 +5527,30 @@ export default function App() {
       {/* LOADING PROGRESS BAR MODAL */}
       {loadingProgress && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#102036] border border-[#0ea5e9]/60 rounded-2xl max-w-md w-full p-6 shadow-2xl flex flex-col gap-4">
+          <div className="bg-[#202226] border border-[#eab308]/60 rounded-2xl max-w-md w-full p-6 shadow-2xl flex flex-col gap-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-[#0ea5e9]/20 border border-[#0ea5e9]/40 flex items-center justify-center">
-                  <RefreshCw className="w-4 h-4 text-[#0ea5e9] animate-spin" />
+                <div className="w-8 h-8 rounded-lg bg-[#eab308]/20 border border-[#eab308]/40 flex items-center justify-center">
+                  <RefreshCw className="w-4 h-4 text-[#eab308] animate-spin" />
                 </div>
                 <div>
                   <h3 className="text-sm font-black text-white">Вчитување на Korg Pa сет</h3>
-                  <p className="text-[11px] font-mono text-[#0ea5e9]">{loadingProgress.phase}</p>
+                  <p className="text-[11px] font-mono text-[#eab308]">{loadingProgress.phase}</p>
                 </div>
               </div>
               <span className="text-lg font-black font-mono text-white tabular-nums">{loadingProgress.percent}%</span>
             </div>
 
-            <div className="w-full h-3.5 bg-[#0a1728] rounded-full overflow-hidden border border-[#1f395c] p-0.5">
+            <div className="w-full h-3.5 bg-[#18191c] rounded-full overflow-hidden border border-[#343840] p-0.5">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-[#0ea5e9] via-cyan-400 to-emerald-400 transition-all duration-150 ease-out"
+                className="h-full rounded-full bg-gradient-to-r from-[#eab308] via-yellow-400 to-emerald-400 transition-all duration-150 ease-out"
                 style={{ width: `${Math.max(4, loadingProgress.percent)}%` }}
               />
             </div>
 
-            <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+            <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
               <span className="truncate max-w-[230px]">{loadingProgress.currentFile || 'Иницијализација...'}</span>
-              <span className="tabular-nums text-slate-200 font-bold">
+              <span className="tabular-nums text-zinc-200 font-bold">
                 {loadingProgress.processed} / {loadingProgress.total} фајлови
               </span>
             </div>
