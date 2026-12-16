@@ -108,6 +108,10 @@ export interface ParsedSetData {
   setName: string;
   model: string;
   detectedModelHint: string;
+  detectionConfidence: 'high' | 'medium';
+  detectionReasons: string[];
+  detectedFolders: string[];
+  detectedStyleBanksCount: { user: number; favorite: number; direct: number };
   styles: StyleFileEntry[];
   sounds: SoundFileEntry[];
   pads: PadFileEntry[];
@@ -498,17 +502,149 @@ function parsePcgSoundNames(buffer: ArrayBuffer): string[] {
   return names;
 }
 
-// Detect Korg Pa model hint from folder structure / extensions
-function detectModelFromFiles(paths: string[]): string {
-  const joined = paths.join('\n').toUpperCase();
-  if (joined.includes('.STG') || joined.includes('.KST') || joined.includes('KEYBOARDSET')) return 'Pa5X';
-  if (joined.includes('PA4X')) return 'Pa4X';
-  if (joined.includes('PA1000')) return 'Pa1000';
-  if (joined.includes('PA700')) return 'Pa700';
-  if (joined.includes('PA3X')) return 'Pa3X';
-  if (joined.includes('PA900')) return 'Pa900';
-  if (joined.includes('PA600')) return 'Pa600';
-  return 'Pa4X';
+export interface SetDetectionDetails {
+  model: string;
+  confidence: 'high' | 'medium';
+  reasons: string[];
+  folders: string[];
+  styleBanks: { user: number; favorite: number; direct: number };
+}
+
+// Detect Korg Pa model automatically from folder layout, OS extensions, PCM size, and bank counts
+export function detectSetModelDetails(
+  paths: string[],
+  setName: string,
+  rawSizesMap?: { [path: string]: number },
+  filesMap?: { [path: string]: ArrayBuffer }
+): SetDetectionDetails {
+  const folderSet = new Set<string>();
+  const userBanks = new Set<number>();
+  const favBanks = new Set<number>();
+  const directBanks = new Set<number>();
+  let pcmBytes = 0;
+  let hasStg = false;
+  let hasKst = false;
+  let hasPrf = false;
+  let hasUserDk2 = false;
+
+  for (const p of paths) {
+    const norm = p.replace(/\\/g, '/');
+    const upper = norm.toUpperCase();
+    const parts = upper.split('/').filter(Boolean);
+    for (const part of parts) {
+      if (KORG_ROOT_FOLDERS.has(part)) folderSet.add(part);
+    }
+    if (upper.endsWith('.STG')) hasStg = true;
+    if (upper.endsWith('.KST')) hasKst = true;
+    if (upper.endsWith('.PRF') || upper.endsWith('.KBD')) hasPrf = true;
+    if (upper.includes('USERDK2')) hasUserDk2 = true;
+
+    const uMatch = upper.match(/(?:^|\/)STYLE[S]?\/(?:USER)[\s_-]*0?(\d+)/);
+    if (uMatch) userBanks.add(parseInt(uMatch[1], 10));
+    const fMatch = upper.match(/(?:^|\/)STYLE[S]?\/(?:FAVORIT(?:E)?|FAV)[\s_-]*0?(\d+)/);
+    if (fMatch) favBanks.add(parseInt(fMatch[1], 10));
+    const dMatch = upper.match(/(?:^|\/)STYLE[S]?\/(?:DIRECT)[\s_-]*0?(\d+)/);
+    if (dMatch) directBanks.add(parseInt(dMatch[1], 10));
+
+    if (
+      upper.endsWith('.PCM') ||
+      upper.endsWith('.KSF') ||
+      upper.endsWith('.KMP') ||
+      upper.includes('/PCM/') ||
+      upper.includes('/MULTISMP/') ||
+      upper.includes('/USERPCM/')
+    ) {
+      pcmBytes += rawSizesMap?.[p] ?? filesMap?.[p]?.byteLength ?? 0;
+    }
+  }
+
+  const folders = Array.from(folderSet).sort();
+  const pcmMb = pcmBytes / (1024 * 1024);
+  const maxUser = userBanks.size > 0 ? Math.max(...userBanks) : 0;
+  const maxFav = favBanks.size > 0 ? Math.max(...favBanks) : 0;
+  const styleBanks = { user: userBanks.size, favorite: favBanks.size, direct: directBanks.size };
+
+  const searchableText = `${setName}\n${paths.slice(0, 60).join('\n')}`.toUpperCase();
+  const hasPa5xFolders =
+    hasStg ||
+    folderSet.has('VOICEPRESET') ||
+    folderSet.has('MATRIXPRESET') ||
+    folderSet.has('CHORDSEQUENCE') ||
+    folderSet.has('GUITARPRESET') ||
+    folderSet.has('MAXXAUDIOPRESET') ||
+    folderSet.has('QTPRESET') ||
+    folderSet.has('SETTINGS');
+  const hasKeyboardSet = folderSet.has('KEYBOARDSET') || hasKst;
+  const hasPerform = folderSet.has('PERFORM') || folderSet.has('PERFORMANCE') || hasPrf;
+
+  const reasons: string[] = [];
+  if (folders.length > 0) reasons.push(`Откриени папки (${folders.length}): ${folders.join(', ')}`);
+  if (styleBanks.user > 0 || styleBanks.favorite > 0) {
+    reasons.push(`Style банки: ${styleBanks.user} User, ${styleBanks.favorite} Favorite`);
+  }
+  if (pcmMb > 0.1) reasons.push(`User PCM големина: ${pcmMb.toFixed(1)} MB`);
+
+  // 1. Explicit Pa5X OS markers
+  if (hasPa5xFolders || /\bPA5X\b|PA[\s_-]?5X/.test(searchableText)) {
+    reasons.unshift(hasPa5xFolders ? 'Pa5X структура (.STG / VOICEPRESET / MATRIXPRESET / SETTINGS)' : 'Името на сетот укажува на Korg Pa5X');
+    return { model: 'Pa5X', confidence: 'high', reasons, folders, styleBanks };
+  }
+
+  // 2. Explicit model identifier in name/path (combined with real OS folders)
+  const explicitPatterns: { regex: RegExp; model: string }[] = [
+    { regex: /\bPA3X[\s_-]?LE\b/, model: 'Pa3X LE' },
+    { regex: /\bPA1000\b|PA[\s_-]?1000/, model: 'Pa1000' },
+    { regex: /\bPA4X\b|PA[\s_-]?4X/, model: 'Pa4X' },
+    { regex: /\bPA700\b|PA[\s_-]?700/, model: 'Pa700' },
+    { regex: /\bPA3X\b|PA[\s_-]?3X/, model: 'Pa3X' },
+    { regex: /\bPA900\b|PA[\s_-]?900/, model: 'Pa900' },
+    { regex: /\bPA600\b|PA[\s_-]?600/, model: 'Pa600' },
+    { regex: /\bPA300\b|PA[\s_-]?300/, model: 'Pa300' },
+    { regex: /\bPA800\b|PA[\s_-]?800/, model: 'Pa800' },
+    { regex: /\bPA2X\b|PA[\s_-]?2X/, model: 'Pa2X' },
+  ];
+  for (const pat of explicitPatterns) {
+    if (pat.regex.test(searchableText)) {
+      reasons.unshift(`Идентификуван модел "${pat.model}" во структурата / името на сетот`);
+      return { model: pat.model, confidence: 'high', reasons, folders, styleBanks };
+    }
+  }
+
+  // 3. Modern OS (KEYBOARDSET + .KST): Pa700 vs Pa1000 vs Pa4X
+  if (hasKeyboardSet) {
+    reasons.unshift('Препознаена KEYBOARDSET (.KST) архитектура (Pa700 / Pa1000 / Pa4X)');
+    if (pcmMb > 480 || hasUserDk2) {
+      return { model: 'Pa4X', confidence: 'high', reasons, folders, styleBanks };
+    }
+    if (pcmMb > 140 || maxFav > 10) {
+      return { model: 'Pa1000', confidence: 'medium', reasons, folders, styleBanks };
+    }
+    return { model: 'Pa700', confidence: 'medium', reasons, folders, styleBanks };
+  }
+
+  // 4. Classic / Perform OS (PERFORM + .PRF/.KBD): Pa300 / Pa600 / Pa900 / Pa3X / Pa800 / Pa2X
+  if (hasPerform) {
+    reasons.unshift('Препознаена PERFORM (.PRF) архитектура (Pa300 / Pa600 / Pa900 / Pa3X / Pa800 / Pa2X)');
+    if (!folderSet.has('PCM') && pcmMb < 0.05 && maxFav === 0) {
+      return { model: 'Pa300', confidence: 'high', reasons, folders, styleBanks };
+    }
+    if (pcmMb > 195 || maxUser >= 4) {
+      return { model: 'Pa3X', confidence: 'medium', reasons, folders, styleBanks };
+    }
+    if (pcmMb > 100 || maxFav > 8) {
+      return { model: 'Pa900', confidence: 'medium', reasons, folders, styleBanks };
+    }
+    if (maxFav === 0 && pcmMb > 0 && pcmMb <= 64) {
+      return { model: 'Pa800', confidence: 'medium', reasons, folders, styleBanks };
+    }
+    return { model: 'Pa600', confidence: 'medium', reasons, folders, styleBanks };
+  }
+
+  // 5. Fallback heuristic by PCM footprint
+  if (pcmMb > 480) return { model: 'Pa4X', confidence: 'medium', reasons, folders, styleBanks };
+  if (pcmMb > 140) return { model: 'Pa1000', confidence: 'medium', reasons, folders, styleBanks };
+  if (pcmMb === 0 && maxFav === 0) return { model: 'Pa300', confidence: 'medium', reasons, folders, styleBanks };
+  return { model: 'Pa700', confidence: 'medium', reasons, folders, styleBanks };
 }
 
 const KORG_ROOT_FOLDERS = new Set([
@@ -553,7 +689,8 @@ export function parseSetFiles(
   let rawFilesCount = 0;
 
   const paths = Object.keys(filesMap);
-  const detectedModelHint = detectModelFromFiles(paths);
+  const detection = detectSetModelDetails(paths, setName, rawSizesMap, filesMap);
+  const detectedModelHint = detection.model;
   const looseStyles: { fileName: string; fullPath: string; relativePath: string; buffer: ArrayBuffer; fileRef?: Blob; actualSize: number }[] = [];
 
   for (const [fullPath, buffer] of Object.entries(filesMap)) {
@@ -719,6 +856,10 @@ export function parseSetFiles(
     setName,
     model: modelOverride || detectedModelHint,
     detectedModelHint,
+    detectionConfidence: detection.confidence,
+    detectionReasons: detection.reasons,
+    detectedFolders: detection.folders,
+    detectedStyleBanksCount: detection.styleBanks,
     styles,
     sounds,
     pads,

@@ -2,6 +2,20 @@
  * Korg Pa Models, Compatibility Matrix, Instrument Mapping Dictionary, and MK/SRB/EN Translations
  */
 
+export interface KorgModelExportProfile {
+  rootExtension: '.SET' | '.KST';
+  perfFolder: 'KEYBOARDSET' | 'PERFORM';
+  perfExt: '.KST' | '.PRF';
+  styleUserBanks: number;
+  styleFavoriteBanks: number;
+  soundUserBanks: number;
+  userDkBanks: number;
+  padUserBanks: number;
+  supportsUserPcm: boolean;
+  folders: string[];
+  settingsNotes: string;
+}
+
 export interface KorgModelSpec {
   id: string;
   name: string;
@@ -12,6 +26,7 @@ export interface KorgModelSpec {
   maxUserSlotsPerBank: number;
   fileFormat: string;
   generation: number; // 1 = Pa2X/800, 2 = Pa3X/600/900/300, 3 = Pa4X/700/1000, 4 = Pa5X
+  exportProfile: KorgModelExportProfile;
 }
 
 export const KORG_MODELS: KorgModelSpec[] = [
@@ -25,6 +40,19 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 3,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'KEYBOARDSET',
+      perfExt: '.KST',
+      styleUserBanks: 4,
+      styleFavoriteBanks: 10,
+      soundUserBanks: 4,
+      userDkBanks: 1,
+      padUserBanks: 4,
+      supportsUserPcm: true,
+      folders: ['GLOBAL', 'KEYBOARDSET', 'MULTISMP', 'PAD', 'PCM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '8 папки · 4 User + 10 Favorite Style · KEYBOARDSET (.KST) + GLOBAL + SONGBOOK · 128 MB RAM',
+    },
   },
   {
     id: 'Pa1000',
@@ -39,6 +67,19 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 3,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'KEYBOARDSET',
+      perfExt: '.KST',
+      styleUserBanks: 4,
+      styleFavoriteBanks: 12,
+      soundUserBanks: 4,
+      userDkBanks: 1,
+      padUserBanks: 4,
+      supportsUserPcm: true,
+      folders: ['GLOBAL', 'KEYBOARDSET', 'MULTISMP', 'PAD', 'PCM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '8 папки · 4 User + 12 Favorite Style · KEYBOARDSET (.KST) + GLOBAL + SONGBOOK · 300/480 MB RAM',
+    },
   },
   {
     id: 'Pa4X',
@@ -54,6 +95,19 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 3,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'KEYBOARDSET',
+      perfExt: '.KST',
+      styleUserBanks: 4,
+      styleFavoriteBanks: 12,
+      soundUserBanks: 4,
+      userDkBanks: 2,
+      padUserBanks: 4,
+      supportsUserPcm: true,
+      folders: ['GLOBAL', 'KEYBOARDSET', 'MULTISMP', 'PAD', 'PCM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '8 папки · 4 User + 12 Favorite Style · KEYBOARDSET (.KST) + USERDK/2 + GLOBAL · до 1.536 MB RAM',
+    },
   },
   {
     id: 'Pa600',
@@ -65,6 +119,19 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 2,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'PERFORM',
+      perfExt: '.PRF',
+      styleUserBanks: 3,
+      styleFavoriteBanks: 8,
+      soundUserBanks: 2,
+      userDkBanks: 1,
+      padUserBanks: 2,
+      supportsUserPcm: true,
+      folders: ['GLOBAL', 'MULTISMP', 'PAD', 'PCM', 'PERFORM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '8 папки · 3 User + 8 Favorite Style · PERFORM (.PRF) + GLOBAL · 96 MB RAM',
+    },
   },
   {
     id: 'Pa3X',
@@ -79,6 +146,19 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 2,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'PERFORM',
+      perfExt: '.PRF',
+      styleUserBanks: 4,
+      styleFavoriteBanks: 10,
+      soundUserBanks: 4,
+      userDkBanks: 1,
+      padUserBanks: 4,
+      supportsUserPcm: true,
+      folders: ['GLOBAL', 'MULTISMP', 'PAD', 'PCM', 'PERFORM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '8 папки · 4 User + 10 Favorite Style · PERFORM (.PRF) + GLOBAL + SONGBOOK · 128/256 MB RAM',
+    },
   },
   {
     id: 'Pa5X',
@@ -90,6 +170,35 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.KST / .SET',
     generation: 4,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'KEYBOARDSET',
+      perfExt: '.KST',
+      styleUserBanks: 4,
+      styleFavoriteBanks: 12,
+      soundUserBanks: 4,
+      userDkBanks: 2,
+      padUserBanks: 4,
+      supportsUserPcm: true,
+      folders: [
+        'CHORDSEQUENCE',
+        'GUITARPRESET',
+        'KEYBOARDSET',
+        'MATRIXPRESET',
+        'MAXXAUDIOPRESET',
+        'MIDIPRESET',
+        'MULTISMP',
+        'PAD',
+        'PCM',
+        'QTPRESET',
+        'SETTINGS',
+        'SONGBOOK',
+        'SOUND',
+        'STYLE',
+        'VOICEPRESET',
+      ],
+      settingsNotes: '15 папки (.KST / .STG) · 4 User + 12 Favorite · KEYBOARDSET + VOICEPRESET + SETTINGS · 4.096 MB RAM',
+    },
   },
   {
     id: 'Pa300',
@@ -101,6 +210,19 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 2,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'PERFORM',
+      perfExt: '.PRF',
+      styleUserBanks: 3,
+      styleFavoriteBanks: 0,
+      soundUserBanks: 1,
+      userDkBanks: 1,
+      padUserBanks: 2,
+      supportsUserPcm: false,
+      folders: ['GLOBAL', 'PAD', 'PERFORM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '6 папки · Само 3 User Style (без Favorite и User PCM RAM) · PERFORM + GLOBAL',
+    },
   },
   {
     id: 'Pa800',
@@ -112,6 +234,19 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 1,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'PERFORM',
+      perfExt: '.PRF',
+      styleUserBanks: 3,
+      styleFavoriteBanks: 0,
+      soundUserBanks: 2,
+      userDkBanks: 1,
+      padUserBanks: 2,
+      supportsUserPcm: true,
+      folders: ['GLOBAL', 'MULTISMP', 'PAD', 'PCM', 'PERFORM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '8 папки · 3 User Style · PERFORM (.PRF) + GLOBAL · 64 MB RAM',
+    },
   },
   {
     id: 'Pa900',
@@ -123,6 +258,19 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 2,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'PERFORM',
+      perfExt: '.PRF',
+      styleUserBanks: 3,
+      styleFavoriteBanks: 10,
+      soundUserBanks: 2,
+      userDkBanks: 1,
+      padUserBanks: 4,
+      supportsUserPcm: true,
+      folders: ['GLOBAL', 'MULTISMP', 'PAD', 'PCM', 'PERFORM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '8 папки · 3 User + 10 Favorite Style · PERFORM (.PRF) + GLOBAL · 192 MB RAM',
+    },
   },
   {
     id: 'Pa2X',
@@ -134,6 +282,19 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 1,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'PERFORM',
+      perfExt: '.PRF',
+      styleUserBanks: 3,
+      styleFavoriteBanks: 8,
+      soundUserBanks: 2,
+      userDkBanks: 1,
+      padUserBanks: 2,
+      supportsUserPcm: true,
+      folders: ['GLOBAL', 'MULTISMP', 'PAD', 'PCM', 'PERFORM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '8 папки · 3 User + 8 Favorite Style · PERFORM (.PRF) + GLOBAL · 128 MB RAM',
+    },
   },
   {
     id: 'Pa3X LE',
@@ -145,8 +306,25 @@ export const KORG_MODELS: KorgModelSpec[] = [
     maxUserSlotsPerBank: 48,
     fileFormat: '.SET',
     generation: 2,
+    exportProfile: {
+      rootExtension: '.SET',
+      perfFolder: 'PERFORM',
+      perfExt: '.PRF',
+      styleUserBanks: 3,
+      styleFavoriteBanks: 10,
+      soundUserBanks: 2,
+      userDkBanks: 1,
+      padUserBanks: 4,
+      supportsUserPcm: true,
+      folders: ['GLOBAL', 'MULTISMP', 'PAD', 'PCM', 'PERFORM', 'SONGBOOK', 'SOUND', 'STYLE'],
+      settingsNotes: '8 папки · 3 User + 10 Favorite Style · PERFORM (.PRF) + GLOBAL · 192 MB RAM',
+    },
   },
 ];
+
+export function getKorgModelSpec(modelId: string): KorgModelSpec {
+  return KORG_MODELS.find(m => m.id.toLowerCase() === (modelId || '').toLowerCase()) || KORG_MODELS[2];
+}
 
 export const TARGET_BANKS_DEFAULT = [
   'User 1', 'User 2', 'User 3', 'User 4', 'User 5',

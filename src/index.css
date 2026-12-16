@@ -1,25 +1,36 @@
 @import "tailwindcss";
 
-/* COCESKI STUDIO Custom Scrollbars & Workstation Feel */
+/* COCESKI STUDIO Custom Scrollbars & Midnight Indigo-Cyan Workstation Feel */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #111214;
+  background: #080a16;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #343840;
+  background: #262c4f;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #eab308;
+  background: linear-gradient(180deg, #6d4aff, #22d3ee);
+}
+
+::selection {
+  background: rgba(109, 74, 255, 0.35);
+  color: #67e8f9;
 }
 
 body {
-  background-color: #111214;
-  color: #f4f4f5;
+  background-color: #070812;
+  background-image:
+    radial-gradient(ellipse 65% 55% at 88% 6%, rgba(109, 74, 255, 0.24) 0%, rgba(124, 58, 237, 0.09) 42%, transparent 72%),
+    radial-gradient(ellipse 60% 50% at 14% 88%, rgba(34, 211, 238, 0.16) 0%, rgba(45, 212, 191, 0.06) 44%, transparent 72%),
+    radial-gradient(ellipse 55% 45% at 52% 42%, rgba(79, 70, 229, 0.10) 0%, rgba(14, 165, 233, 0.05) 50%, transparent 75%),
+    linear-gradient(155deg, #070812 0%, #090b1a 48%, #07111a 100%);
+  background-attachment: fixed;
+  color: #f1f5f9;
 }
