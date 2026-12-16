@@ -10,7 +10,7 @@ import {
   Check, ChevronRight, ChevronLeft, ChevronDown, X, Eye, Globe, HelpCircle,
   Plus, Trash2, Settings, Database, ArrowRight, ArrowLeft,
   ChevronsRight, ChevronsLeft, Copy, Wrench, Home, Edit3, Cloud,
-  Undo2, Redo2, History, Info, Play, Square, Volume2, Lock, KeyRound
+  Undo2, Redo2, History, Info, Lock, KeyRound
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { buildStreamingZipBlob, writeStreamingZipToStream, ZipInputEntry } from './utils/zipBuilder';
@@ -27,9 +27,6 @@ import {
   parseZipFile, parseDirectoryFiles, parseSetFiles, resolveStyleBundle, normalizeBankName
 } from './utils/paParser';
 import {
-  audioEngine, FullStyleAuditionMeta, DEFAULT_AUDIO_SETTINGS
-} from './utils/audioEngine';
-import {
   KORG_MODELS, TARGET_BANKS_DEFAULT, SOUND_MAPPING_DICTIONARY,
   TARGET_SOUND_OPTIONS, TRANSLATIONS, getKorgModelSpec
 } from './utils/korgData';
@@ -38,7 +35,6 @@ import {
   GaDkTunerView,
   GaSampleManagerView,
   GaEventEditorView,
-  GaDrumLabView,
 } from './components/ProTools';
 
 type SidebarView =
@@ -49,8 +45,7 @@ type SidebarView =
   | 'normalizer'
   | 'dktuner'
   | 'samples'
-  | 'event_editor'
-  | 'drumlab';
+  | 'event_editor';
 
 interface RecentSetEntry {
   name: string;
@@ -275,21 +270,6 @@ export default function App() {
   const [loadingProgress, setLoadingProgress] = useState<LoadProgressInfo | null>(null);
   const [conversionLogs, setConversionLogs] = useState<string[]>([]);
 
-  // Live Full Style + Original Samples Audition Player state
-  const [auditionMeta, setAuditionMeta] = useState<FullStyleAuditionMeta | null>(null);
-  const [auditionStyleRef, setAuditionStyleRef] = useState<StyleFileEntry | null>(null);
-  const [auditionPlaying, setAuditionPlaying] = useState<boolean>(false);
-  const [auditionStep, setAuditionStep] = useState<number>(0);
-  const [auditionStepsPerBar, setAuditionStepsPerBar] = useState<number>(16);
-  const [auditionActiveChannels, setAuditionActiveChannels] = useState<number[]>([]);
-  const [auditionChord, setAuditionChord] = useState<string>('Am');
-  const [auditionSection, setAuditionSection] = useState<string>('Var 1');
-  const [auditionTempo, setAuditionTempo] = useState<number>(126);
-  const [auditionMutes, setAuditionMutes] = useState<{ [k: string]: boolean }>({
-    drums: false, perc: false, bass: false, acc1: false, acc2: false, acc3: false,
-  });
-  const [playingSampleId, setPlayingSampleId] = useState<string | null>(null);
-
   const [recentSets, setRecentSets] = useState<RecentSetEntry[]>(() => {
     try {
       const saved = localStorage.getItem(RECENT_STORAGE_KEY);
@@ -309,15 +289,7 @@ export default function App() {
   const lastExportBlobUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
-    audioEngine.applyAudioSettings(DEFAULT_AUDIO_SETTINGS);
-    audioEngine.setOnStepDetailed((step, spb, channels) => {
-      setAuditionStep(step);
-      setAuditionStepsPerBar(spb);
-      setAuditionActiveChannels(channels);
-    });
     return () => {
-      audioEngine.setOnStepDetailed(undefined);
-      audioEngine.stopStyle();
       if (lastExportBlobUrlRef.current) {
         URL.revokeObjectURL(lastExportBlobUrlRef.current);
         lastExportBlobUrlRef.current = null;
@@ -525,15 +497,6 @@ export default function App() {
     setEditsCount(c => c + 1);
   };
 
-  // Apply DrumKit from DrumLab directly to Target Set
-  const handleApplyKitToTarget = (style: StyleFileEntry, kitLabel: string) => {
-    const tagged: StyleFileEntry = {
-      ...style,
-      elements: Array.from(new Set([...style.elements, `DK:${kitLabel}`])),
-    };
-    transferStylesIntoTarget([tagged], selectedTargetBank);
-  };
-
   // Load Source SET from FileList or File[] (folder or zip) — opens straight into Organizer (Распоредување)
   const handleLoadSourceFiles = async (filesInput: FileList | File[] | null) => {
     if (!filesInput) return;
@@ -662,6 +625,8 @@ export default function App() {
               kbsNames: b.kbs.map(k => k.name),
               pcgNames: b.pcg.map(p => p.fileName),
               sampleNames: b.samples.map(s => s.fileName),
+              padNames: b.pads.map(p => p.fileName),
+              fxNames: b.extraFiles.map(e => e.fileName),
               samplesBytes: b.samplesBytes,
               settingsText: b.settingsText,
             },
@@ -707,9 +672,19 @@ export default function App() {
             return Array.from(map.values());
           });
         }
+        if ((data.extraFiles || []).length > 0) {
+          setTargetExtraFiles(prev => {
+            const map = new Map(prev.map(x => [(x.relativePath || x.fileName).toLowerCase(), x]));
+            (data.extraFiles || []).forEach(item => {
+              const key = (item.relativePath || item.fileName).toLowerCase();
+              if (optOverwrite || !map.has(key)) map.set(key, { ...item });
+            });
+            return Array.from(map.values());
+          });
+        }
       }
       setActiveView('transfer');
-      notify('success', `Додадени ${data.styles.length} ритми, ${data.performances.length} KBS и ${data.sounds.length} звуци/семплови од "${data.setName}" во SET 2.`);
+      notify('success', `Додадени ${data.styles.length} ритми, ${data.performances.length} KBS, ${data.sounds.length} звуци/семплови и ${(data.extraFiles || []).length} подесувања/ефекти од "${data.setName}" во SET 2.`);
       await new Promise(r => setTimeout(r, 180));
     } catch (err: any) {
       notify('error', `Грешка при додавање: ${err.message}`);
@@ -832,6 +807,7 @@ export default function App() {
     const bundledPcgMap = new Map<string, SoundFileEntry>();
     const bundledSampleMap = new Map<string, SoundFileEntry>();
     const bundledPadMap = new Map<string, PadFileEntry>();
+    const bundledExtraMap = new Map<string, ExtraFileEntry>();
     const perStyleBundles = new Map<string, ReturnType<typeof resolveStyleBundle>>();
 
     stylesToMove.forEach(srcStyle => {
@@ -842,22 +818,26 @@ export default function App() {
         bundle.pcg.forEach(p => bundledPcgMap.set((p.relativePath || p.fileName).toLowerCase(), p));
         bundle.samples.forEach(s => bundledSampleMap.set((s.relativePath || s.fileName).toLowerCase(), s));
         bundle.pads.forEach(pad => bundledPadMap.set((pad.relativePath || pad.fileName).toLowerCase(), pad));
+        bundle.extraFiles.forEach(ef => bundledExtraMap.set((ef.relativePath || ef.fileName).toLowerCase(), ef));
       }
     });
 
     const existingPcgKeys = new Set(targetPcgSounds.map(p => (p.relativePath || p.fileName).toLowerCase()));
     const existingSampleKeys = new Set(targetSamples.map(s => (s.relativePath || s.fileName).toLowerCase()));
     const existingPadKeys = new Set(targetPads.map(p => (p.relativePath || p.fileName).toLowerCase()));
+    const existingExtraKeys = new Set(targetExtraFiles.map(e => (e.relativePath || e.fileName).toLowerCase()));
     const newPcgItems = Array.from(bundledPcgMap.values()).filter(p => optOverwrite || !existingPcgKeys.has((p.relativePath || p.fileName).toLowerCase()));
     const newSampleItems = Array.from(bundledSampleMap.values()).filter(s => optOverwrite || !existingSampleKeys.has((s.relativePath || s.fileName).toLowerCase()));
     const newKbsItems = Array.from(bundledKbsMap.values());
     const newPadItems = Array.from(bundledPadMap.values()).filter(p => optOverwrite || !existingPadKeys.has((p.relativePath || p.fileName).toLowerCase()));
+    const newExtraItems = Array.from(bundledExtraMap.values()).filter(e => optOverwrite || !existingExtraKeys.has((e.relativePath || e.fileName).toLowerCase()));
 
     const addedBytes =
       stylesToMove.reduce((acc, s) => acc + s.fileSize, 0) +
       newPcgItems.reduce((acc, p) => acc + p.fileSize, 0) +
       newSampleItems.reduce((acc, s) => acc + s.fileSize, 0) +
-      newPadItems.reduce((acc, p) => acc + p.fileSize, 0);
+      newPadItems.reduce((acc, p) => acc + p.fileSize, 0) +
+      newExtraItems.reduce((acc, e) => acc + e.fileSize, 0);
 
     const projectedMb = targetRamUsedMb + addedBytes / (1024 * 1024);
     const ramOverLimit = currentTargetRamLimitMb > 0 && projectedMb > currentTargetRamLimitMb;
@@ -889,6 +869,8 @@ export default function App() {
             kbsNames: b.kbs.map(k => k.name),
             pcgNames: b.pcg.map(p => p.fileName),
             sampleNames: b.samples.map(s => s.fileName),
+            padNames: b.pads.map(p => p.fileName),
+            fxNames: b.extraFiles.map(e => e.fileName),
             samplesBytes: b.samplesBytes,
             settingsText: b.settingsText,
           } : undefined,
@@ -918,7 +900,7 @@ export default function App() {
       return next;
     });
 
-    // Automatically push linked Keyboard Sets, PCG Sounds, Samples, and Pads into SET 2
+    // Automatically push linked Keyboard Sets, PCG Sounds, Samples, Pads, and Global/FX Settings into SET 2
     if (optAutoCopySounds) {
       if (newKbsItems.length > 0) {
         setTargetPerformances(prev => {
@@ -975,6 +957,20 @@ export default function App() {
           return next;
         });
       }
+      if (newExtraItems.length > 0) {
+        setTargetExtraFiles(prev => {
+          const next = [...prev];
+          newExtraItems.forEach((item, idx) => {
+            const key = (item.relativePath || item.fileName).toLowerCase();
+            const existIdx = next.findIndex(e => (e.relativePath || e.fileName).toLowerCase() === key);
+            const cloned = { ...item, id: `${item.id}_stb_${Date.now()}_${idx}` };
+            if (existIdx >= 0 && !optOverwrite) return;
+            if (existIdx >= 0 && optOverwrite) next[existIdx] = cloned;
+            else next.push(cloned);
+          });
+          return next;
+        });
+      }
     }
 
     setMovedCount(c => c + stylesToMove.length);
@@ -984,6 +980,7 @@ export default function App() {
       if (newPcgItems.length > 0) extras.push(`${newPcgItems.length} PCG`);
       if (newSampleItems.length > 0) extras.push(`${newSampleItems.length} семплови`);
       if (newPadItems.length > 0) extras.push(`${newPadItems.length} PAD`);
+      if (newExtraItems.length > 0) extras.push(`${newExtraItems.length} FX/Подесувања`);
     }
     const extraSuffix = extras.length > 0 ? ` + поврзани (${extras.join(', ')})` : '';
     const ramWarn = ramOverLimit ? ` (Внимание: вкупно ${projectedMb.toFixed(1)} MB надминува ${currentTargetRamLimitMb} MB RAM лимит за ${targetModel})` : '';
@@ -992,7 +989,7 @@ export default function App() {
       : fallbackDestBank;
     notify(
       ramOverLimit ? 'info' : 'success',
-      `Пренесени ${stylesToMove.length} стил(ови) со сите подесувања (Tempo/Tracks/STS)${extraSuffix} во ${bankSummary}!${ramWarn}`
+      `Пренесени ${stylesToMove.length} стил(ови) со сите подесувања, звуци и ефекти${extraSuffix} во ${bankSummary}!${ramWarn}`
     );
   };
 
@@ -1003,272 +1000,6 @@ export default function App() {
     if (!draggedStyle) return;
     transferStylesIntoTarget([draggedStyle], selectedTargetBank, slotIdx, true);
     setDraggedStyle(null);
-  };
-
-  // Full Style + Original Samples Audition handlers
-  const handleAuditionStyle = async (style: StyleFileEntry, origin: 'SET 1' | 'SET 2') => {
-    void audioEngine.ensureRunning();
-    if (auditionPlaying && auditionStyleRef?.id === style.id) {
-      audioEngine.stopStyle();
-      setAuditionPlaying(false);
-      return;
-    }
-
-    const activeSetData = origin === 'SET 1' ? sourceSet : targetSet;
-    const bundle = resolveStyleBundle(style, activeSetData);
-    const allSetSounds = origin === 'SET 1'
-      ? (sourceSet?.sounds || [])
-      : [...targetPcgSounds, ...targetSamples, ...(targetSet?.sounds || [])];
-
-    const meta = await audioEngine.startFullStyle({
-      style,
-      origin,
-      bundle,
-      allSetSounds,
-      section: auditionSection,
-      chord: auditionChord,
-    });
-
-    setAuditionStyleRef(style);
-    setAuditionMeta(meta);
-    setAuditionTempo(meta.tempo);
-    setAuditionSection(meta.section);
-    setAuditionStepsPerBar(meta.stepsPerBar);
-    setAuditionPlaying(true);
-
-    notify(
-      'info',
-      meta.activeSampleCount > 0
-        ? `Свири "${style.name}" (${meta.tempo} BPM, ${meta.timeSignature}) со ${meta.activeSampleCount} оригинални семплови од ${origin}.`
-        : `Свири "${style.name}" (${meta.tempo} BPM, ${meta.timeSignature}) преку виртуелен Korg Pa аранжер.`
-    );
-  };
-
-  const handleStopAudition = () => {
-    audioEngine.stopStyle();
-    setAuditionPlaying(false);
-  };
-
-  const handlePreviewSample = async (entry: SoundFileEntry) => {
-    void audioEngine.ensureRunning();
-    setPlayingSampleId(entry.id);
-    const res = await audioEngine.previewSingleSample(entry);
-    if (!res.ok) {
-      notify('error', `Не може да се декодира PCM аудио од "${entry.fileName}" (можеби е заклучен/криптиран формат).`);
-      setPlayingSampleId(null);
-    } else {
-      notify('info', `Семпл "${entry.fileName}": ${res.sampleRate} Hz · ${res.durationSec.toFixed(2)}s`);
-      window.setTimeout(() => {
-        setPlayingSampleId(prev => (prev === entry.id ? null : prev));
-      }, Math.min(2800, Math.max(450, res.durationSec * 1000)));
-    }
-  };
-
-  const handleToggleAuditionMute = (trackKey: string) => {
-    const next = !auditionMutes[trackKey];
-    setAuditionMutes(prev => ({ ...prev, [trackKey]: next }));
-    audioEngine.setTrackMute(trackKey, next);
-  };
-
-  const renderAuditionDeck = () => {
-    if (!auditionMeta || !auditionStyleRef) {
-      return (
-        <div className="mx-5 mt-3 px-4 py-2 bg-[#0c0f22]/90 border border-[#262e57] rounded-xl flex items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 text-slate-300">
-            <Volume2 className="w-4 h-4 text-[#8b7cff] shrink-0" />
-            <span>
-              Кликнете <strong className="text-[#8b7cff]">▶ Слушни</strong> на било кој стил во <strong>SET 1</strong> или <strong>SET 2</strong> за да го чуете комплет со оригиналните семплови, варијации и акорди пред префрлање.
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {sourceSet && sourceSet.styles.length > 0 && (
-              <button
-                onClick={() => handleAuditionStyle(sourceSet.styles[0], 'SET 1')}
-                className="px-3 py-1 bg-[#6d4aff]/20 hover:bg-[#6d4aff] text-[#8b7cff] hover:text-white border border-[#6d4aff]/40 rounded-lg font-bold text-[11px] flex items-center gap-1.5 transition-colors"
-              >
-                <Play className="w-3 h-3" /> Слушни прв ритам
-              </button>
-            )}
-          </div>
-        </div>
-      );
-    }
-
-    return (
-      <div className="mx-5 mt-3 p-3.5 bg-gradient-to-r from-[#0c0f22] via-[#12162e] to-[#0c0f22] border border-[#22d3ee]/40 rounded-2xl shadow-xl flex flex-col gap-2.5 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              onClick={() => handleAuditionStyle(auditionStyleRef, auditionMeta.origin)}
-              className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold shadow shrink-0 transition-colors ${
-                auditionPlaying
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                  : 'bg-[#0ea5e9] hover:bg-[#0284c7] text-white'
-              }`}
-              title={auditionPlaying ? 'Стопирај' : 'Пушти'}
-            >
-              {auditionPlaying ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-            </button>
-
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded ${
-                  auditionMeta.origin === 'SET 1' ? 'bg-[#6d4aff]/20 text-[#8b7cff]' : 'bg-[#22d3ee]/20 text-[#22d3ee]'
-                }`}>
-                  {auditionMeta.origin}
-                </span>
-                <span className="font-black text-white text-sm truncate">{auditionMeta.styleName}</span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#0c0f22] border border-[#262e57] text-[#22d3ee]">
-                  {auditionMeta.timeSignature} · {auditionTempo} BPM
-                </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#0c0f22] border border-[#262e57] text-[#8b7cff]">
-                  {auditionMeta.activeSampleCount > 0
-                    ? `Оригинални семплови: ${auditionMeta.activeSampleCount}`
-                    : 'Pa Аранжер (нема .KSF/.PCM семпл)'}
-                </span>
-                {auditionMeta.hasRealMidi && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#22d3ee]/15 text-[#22d3ee]">
-                    SMF MIDI Декодирано
-                  </span>
-                )}
-              </div>
-              {auditionMeta.loadedOriginalSamples.length > 0 && (
-                <div className="text-[10px] font-mono text-slate-400 truncate max-w-2xl mt-0.5">
-                  Семплови: {auditionMeta.loadedOriginalSamples.slice(0, 6).join(', ')}
-                  {auditionMeta.loadedOriginalSamples.length > 6 ? ` (+${auditionMeta.loadedOriginalSamples.length - 6})` : ''}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5 bg-[#0c0f22] border border-[#262e57] rounded-lg px-2 py-1">
-              <span className="text-[10px] font-mono text-slate-400">BPM</span>
-              <input
-                type="range"
-                min={55}
-                max={215}
-                value={auditionTempo}
-                onChange={e => {
-                  const v = Number(e.target.value);
-                  setAuditionTempo(v);
-                  audioEngine.setTempo(v);
-                }}
-                className="w-20 accent-[#6d4aff]"
-              />
-              <span className="text-[11px] font-mono font-bold text-[#8b7cff] w-7">{auditionTempo}</span>
-            </div>
-
-            {auditionMeta.origin === 'SET 1' && (
-              <button
-                onClick={() => transferStylesIntoTarget([auditionStyleRef], selectedTargetBank)}
-                className="px-3 py-1.5 rounded-xl bg-[#0ea5e9] hover:bg-[#0284c7] text-white font-bold text-[11px] flex items-center gap-1.5 shadow shrink-0"
-              >
-                <ArrowRight className="w-3.5 h-3.5" /> Префрли комплет во SET 2
-              </button>
-            )}
-
-            <button
-              onClick={() => {
-                handleStopAudition();
-                setAuditionMeta(null);
-              }}
-              className="p-1.5 rounded-lg bg-[#0c0f22] text-slate-400 hover:text-white border border-[#262e57]"
-              title="Затвори плеер"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {/* ROW 2: SECTIONS + CHORDS + BEAT STEP BAR + TRACK MUTES */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#262e57]/80 pt-2">
-          <div className="flex items-center gap-1 flex-wrap">
-            {['Intro 1', 'Var 1', 'Var 2', 'Var 3', 'Var 4', 'Fill 1', 'Ending 1'].map(sec => (
-              <button
-                key={sec}
-                onClick={() => {
-                  setAuditionSection(sec);
-                  audioEngine.setAuditionSection(sec);
-                }}
-                className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-colors ${
-                  auditionSection === sec
-                    ? 'bg-[#6d4aff] text-white'
-                    : 'bg-[#0c0f22] border border-[#262e57] text-slate-400 hover:text-white'
-                }`}
-              >
-                {sec}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1 flex-wrap">
-            {['C', 'Cm', 'D', 'Dm', 'Em', 'F', 'G', 'Am', 'Bm'].map(ch => (
-              <button
-                key={ch}
-                onClick={() => {
-                  setAuditionChord(ch);
-                  audioEngine.setCurrentChord(ch);
-                }}
-                className={`px-2 py-1 rounded text-[10px] font-mono font-bold ${
-                  auditionChord === ch
-                    ? 'bg-[#0ea5e9] text-white'
-                    : 'bg-[#0c0f22] border border-[#262e57] text-slate-400 hover:text-white'
-                }`}
-              >
-                {ch}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1">
-            {[
-              { id: 'drums', ch: 10, label: 'Drums' },
-              { id: 'perc', ch: 11, label: 'Perc' },
-              { id: 'bass', ch: 9, label: 'Bass' },
-              { id: 'acc1', ch: 12, label: 'Acc1' },
-              { id: 'acc2', ch: 13, label: 'Acc2' },
-              { id: 'acc3', ch: 14, label: 'Acc3' },
-            ].map(tr => {
-              const firing = auditionPlaying && auditionActiveChannels.includes(tr.ch);
-              return (
-                <button
-                  key={tr.id}
-                  onClick={() => handleToggleAuditionMute(tr.id)}
-                  title={auditionMeta.trackAssignments[tr.label] || tr.label}
-                  className={`px-2 py-1 rounded text-[10px] font-mono font-bold border flex items-center gap-1 ${
-                    auditionMutes[tr.id]
-                      ? 'bg-rose-950/50 border-rose-500/40 text-rose-400 line-through'
-                      : firing
-                        ? 'bg-[#6d4aff]/25 border-[#6d4aff] text-white'
-                        : 'bg-[#0c0f22] border-[#262e57] text-[#22d3ee]'
-                  }`}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${firing ? 'bg-[#6d4aff]' : auditionMutes[tr.id] ? 'bg-rose-500' : 'bg-[#0ea5e9]'}`} />
-                  {tr.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* STEP VISUALIZER */}
-        <div className="flex items-center gap-1">
-          {Array.from({ length: auditionStepsPerBar }).map((_, idx) => (
-            <div
-              key={idx}
-              className={`flex-1 h-1.5 rounded-full transition-all ${
-                auditionPlaying && auditionStep === idx
-                  ? 'bg-gradient-to-r from-[#6d4aff] to-[#22d3ee]'
-                  : idx % 4 === 0
-                    ? 'bg-[#262e57]'
-                    : 'bg-[#0c0f22]'
-              }`}
-            />
-          ))}
-        </div>
-      </div>
-    );
   };
 
   // Transfer buttons ">" and ">>"
@@ -1601,6 +1332,8 @@ export default function App() {
           kbsNames: b.kbs.map(k => k.name),
           pcgNames: b.pcg.map(p => p.fileName),
           sampleNames: b.samples.map(s => s.fileName),
+          padNames: b.pads.map(p => p.fileName),
+          fxNames: b.extraFiles.map(e => e.fileName),
           samplesBytes: b.samplesBytes,
           settingsText: b.settingsText,
         },
@@ -2014,14 +1747,14 @@ export default function App() {
     });
 
     pcgToExport.forEach(pcg => {
-      const outPath = pcg.relativePath && /^SOUND\//i.test(pcg.relativePath)
+      const outPath = pcg.relativePath && /^(SOUND|PCM|MULTISMP)\//i.test(pcg.relativePath)
         ? pcg.relativePath
         : `SOUND/${pcg.fileName}`;
       addUniqueZipFile(outPath, pcg.fileRef ?? pcg.buffer, pcg.fileSize);
     });
 
     samplesToExport.forEach(smp => {
-      const outPath = smp.relativePath && /^(PCM|MULTISMP|USERPCM|RAM)\//i.test(smp.relativePath)
+      const outPath = smp.relativePath && /^(PCM|MULTISMP|USERPCM|RAM|SOUND)\//i.test(smp.relativePath)
         ? smp.relativePath
         : (smp.fileName.toUpperCase().endsWith('.KMP') ? `MULTISMP/${smp.fileName}` : `PCM/${smp.fileName}`);
       addUniqueZipFile(outPath, smp.fileRef ?? smp.buffer, smp.fileSize);
@@ -2510,7 +2243,6 @@ export default function App() {
                 { id: 'samples', label: 'GA Sample Manager' },
                 { id: 'magic', label: 'GA Magic' },
                 { id: 'event_editor', label: 'GA Event Editor' },
-                { id: 'drumlab', label: 'GA DrumLab' },
               ].map(tool => (
                 <button
                   key={tool.id}
@@ -2927,7 +2659,7 @@ export default function App() {
                 </button>
                 {showAboutProgram && (
                   <div className="mt-2 bg-[#12162e]/85 border border-[#262e57] rounded-xl p-4 text-xs text-slate-300 leading-relaxed">
-                    <strong>COCESKI PA SET CONVERTER (Workstation Edition)</strong> е целосно локална апликација за Korg Pa300, Pa600, Pa700, Pa800, Pa900, Pa1000, Pa2X, Pa3X, Pa4X и Pa5X. Поддржува двоен пренос (Drag & Drop), реално бинарно читање на .STY / .PCG / .KMP / .KSF фајлови, GA Нивелатор, GA DK Tuner, GA Sample Manager (WAV извоз), GA Event Editor и GA DrumLab.
+                    <strong>COCESKI PA SET CONVERTER (Workstation Edition)</strong> е целосно локална апликација за Korg Pa300, Pa600, Pa700, Pa800, Pa900, Pa1000, Pa2X, Pa3X, Pa4X и Pa5X. Поддржува двоен пренос (Drag & Drop), реално бинарно читање на .STY / .PCG / .KMP / .KSF фајлови, GA Нивелатор, GA DK Tuner, GA Sample Manager (WAV извоз) и GA Event Editor.
                   </div>
                 )}
               </div>
@@ -3223,9 +2955,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* LIVE STYLE + ORIGINAL SAMPLES AUDITION DECK */}
-            {renderAuditionDeck()}
-
             {/* SUB-TAB: STYLES DUAL PANELS */}
             {centerTab === 'styles' && (
               <div className="flex-1 p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
@@ -3347,17 +3076,6 @@ export default function App() {
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-1 shrink-0">
-                                  <button
-                                    onClick={() => handleAuditionStyle(item, 'SET 1')}
-                                    className={`p-1.5 rounded font-bold transition-colors ${
-                                      auditionPlaying && auditionStyleRef?.id === item.id
-                                        ? 'bg-rose-600 text-white'
-                                        : 'bg-cyan-400/20 hover:bg-[#0ea5e9] text-[#22d3ee] hover:text-white'
-                                    }`}
-                                    title={auditionPlaying && auditionStyleRef?.id === item.id ? 'Стопирај' : 'Слушни комплет со оригиналните семплови'}
-                                  >
-                                    {auditionPlaying && auditionStyleRef?.id === item.id ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                                  </button>
                                   <button
                                     onClick={() => setInspectStyle(item)}
                                     className="p-1.5 rounded bg-[#12162e]/85 hover:bg-[#262e57] text-slate-300"
@@ -3552,17 +3270,6 @@ export default function App() {
                                     <span className="text-[10px] font-mono text-slate-400">{bank} #{slotIdx + 1} · {(style.fileSize / 1024).toFixed(1)} KB</span>
                                   </div>
                                   <div className="flex items-center gap-1 shrink-0">
-                                    <button
-                                      onClick={() => handleAuditionStyle(style, 'SET 2')}
-                                      className={`p-1 rounded ${
-                                        auditionPlaying && auditionStyleRef?.id === style.id
-                                          ? 'bg-rose-600 text-white'
-                                          : 'text-[#22d3ee] hover:bg-cyan-400/20'
-                                      }`}
-                                      title="Слушни со семпловите од SET 2"
-                                    >
-                                      {auditionPlaying && auditionStyleRef?.id === style.id ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                                    </button>
                                     <button onClick={() => setInspectStyle(style)} className="p-1 text-slate-400 hover:text-white"><Eye className="w-3.5 h-3.5" /></button>
                                   </div>
                                 </div>
@@ -3606,17 +3313,6 @@ export default function App() {
                                   {slotData && (
                                     <div className="flex items-center gap-1 shrink-0">
                                       <span className="text-[9px] font-mono text-[#22d3ee]">{(slotData.fileSize / 1024).toFixed(0)}K</span>
-                                      <button
-                                        onClick={e => { e.stopPropagation(); handleAuditionStyle(slotData, 'SET 2'); }}
-                                        className={`p-0.5 rounded ${
-                                          auditionPlaying && auditionStyleRef?.id === slotData.id
-                                            ? 'bg-rose-600 text-white'
-                                            : 'text-[#22d3ee] hover:text-white'
-                                        }`}
-                                        title="Слушни стил од SET 2"
-                                      >
-                                        {auditionPlaying && auditionStyleRef?.id === slotData.id ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                                      </button>
                                       <button
                                         onClick={e => { e.stopPropagation(); setInspectStyle(slotData); }}
                                         className="text-slate-400 hover:text-white"
@@ -4215,13 +3911,6 @@ export default function App() {
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
                                 <button
-                                  onClick={() => handlePreviewSample(smp)}
-                                  className={`p-1.5 rounded ${playingSampleId === smp.id ? 'bg-[#0ea5e9] text-white' : 'bg-cyan-400/20 hover:bg-[#0ea5e9] text-[#22d3ee] hover:text-white'}`}
-                                  title="Слушни оригинален семпл"
-                                >
-                                  <Play className="w-3 h-3" />
-                                </button>
-                                <button
                                   onClick={() => transferSamplesIntoTarget([smp])}
                                   className="p-1.5 rounded bg-[#6d4aff]/20 hover:bg-[#6d4aff] text-[#8b7cff] hover:text-white"
                                   title="Пренеси семпл во SET 2"
@@ -4348,13 +4037,6 @@ export default function App() {
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                onClick={e => { e.stopPropagation(); handlePreviewSample(smp); }}
-                                className={`p-1 rounded ${playingSampleId === smp.id ? 'bg-[#0ea5e9] text-white' : 'text-[#22d3ee] hover:bg-cyan-400/20'}`}
-                                title="Слушни семпл"
-                              >
-                                <Play className="w-3 h-3" />
-                              </button>
                               <button
                                 onClick={e => {
                                   e.stopPropagation();
@@ -4566,7 +4248,6 @@ export default function App() {
                             { label: 'GA DK Tuner', action: () => setActiveView('dktuner') },
                             { label: 'GA Sample Manager (.WAV)', action: () => setActiveView('samples') },
                             { label: 'GA Event Editor', action: () => setActiveView('event_editor') },
-                            { label: 'GA DrumLab (Во живо)', action: () => setActiveView('drumlab') },
                           ].map(item => (
                             <button
                               key={item.label}
@@ -4657,9 +4338,6 @@ export default function App() {
                     )}
                   </div>
                 </div>
-
-                {/* LIVE AUDITION BAR IN ORGANIZER WHEN PLAYING */}
-                {auditionMeta && renderAuditionDeck()}
 
                 {/* BODY: LEFT BANKS SIDEBAR + CENTER STACKED PAGE CARDS + RIGHT RITAM STATS */}
                 <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -5015,21 +4693,6 @@ export default function App() {
                                                   </div>
 
                                                   <div className="flex items-center gap-0.5 shrink-0">
-                                                    <button
-                                                      type="button"
-                                                      onClick={e => {
-                                                        e.stopPropagation();
-                                                        handleAuditionStyle(st, 'SET 1');
-                                                      }}
-                                                      className={`p-0.5 rounded shrink-0 ${
-                                                        auditionPlaying && auditionStyleRef?.id === st.id
-                                                          ? 'bg-rose-600 text-white opacity-100'
-                                                          : 'opacity-0 group-hover:opacity-100 text-[#22d3ee] hover:text-white'
-                                                      }`}
-                                                      title="Слушни ритам со оригинални семплови"
-                                                    >
-                                                      {auditionPlaying && auditionStyleRef?.id === st.id ? <Square className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
-                                                    </button>
                                                     {!isRenamingThis && (
                                                       <button
                                                         type="button"
@@ -5215,14 +4878,6 @@ export default function App() {
             notify={notify}
           />
         )}
-        {activeView === 'drumlab' && (
-          <GaDrumLabView
-            sourceSet={sourceSet}
-            targetModel={targetModel}
-            onApplyKitToTarget={handleApplyKitToTarget}
-            notify={notify}
-          />
-        )}
       </div>
 
       {/* STYLE DETAIL & RAW HEX DUMP MODAL */}
@@ -5240,16 +4895,6 @@ export default function App() {
                   <p className="text-xs text-slate-400 font-mono truncate">{inspectStyle.fullPath} · {inspectStyle.fileSize} bytes</p>
                 </div>
               </div>
-              <button
-                onClick={() => handleAuditionStyle(inspectStyle, sourceSet?.styles.some(s => s.id === inspectStyle.id) ? 'SET 1' : 'SET 2')}
-                className={`px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 shrink-0 ${
-                  auditionPlaying && auditionStyleRef?.id === inspectStyle.id
-                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                    : 'bg-[#0ea5e9] hover:bg-[#0284c7] text-white'
-                }`}
-              >
-                {auditionPlaying && auditionStyleRef?.id === inspectStyle.id ? <><Square className="w-3.5 h-3.5" /> Стоп</> : <><Play className="w-3.5 h-3.5" /> Слушни комплет</>}
-              </button>
             </div>
 
             {inspectStyle.parseError && (
@@ -5305,6 +4950,12 @@ export default function App() {
                 )}
                 {inspectStyle.bundledSummary.sampleNames.length > 0 && (
                   <div className="text-[11px] text-slate-300"><strong>Семплови:</strong> {inspectStyle.bundledSummary.sampleNames.slice(0, 8).join(', ')}{inspectStyle.bundledSummary.sampleNames.length > 8 ? ` (+${inspectStyle.bundledSummary.sampleNames.length - 8})` : ''}</div>
+                )}
+                {inspectStyle.bundledSummary.padNames && inspectStyle.bundledSummary.padNames.length > 0 && (
+                  <div className="text-[11px] text-slate-300"><strong>PADs:</strong> {inspectStyle.bundledSummary.padNames.join(', ')}</div>
+                )}
+                {inspectStyle.bundledSummary.fxNames && inspectStyle.bundledSummary.fxNames.length > 0 && (
+                  <div className="text-[11px] text-slate-300"><strong>Подесувања и Ефекти:</strong> {inspectStyle.bundledSummary.fxNames.slice(0, 8).join(', ')}{inspectStyle.bundledSummary.fxNames.length > 8 ? ` (+${inspectStyle.bundledSummary.fxNames.length - 8})` : ''}</div>
                 )}
               </div>
             )}
@@ -5413,7 +5064,7 @@ export default function App() {
                   {activatedLicense}
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed pt-1">
-                  Сите функции, аудио преслушување, едитирање и извоз (.ZIP и Real Export .SET) се трајно отклучени на овој уред.
+                  Сите функции, комплетен пренос на стилови со семплови/ефекти, едитирање и извоз (.ZIP и Real Export .SET) се трајно отклучени на овој уред.
                 </p>
               </div>
             ) : (
@@ -5515,15 +5166,15 @@ export default function App() {
               </div>
               <div>
                 <h2 className="text-base font-black text-white">Офлајн Windows .EXE & Desktop Апликација</h2>
-                <p className="text-[11px] text-slate-400">Како да ја користите апликацијата офлајн на вашиот PC со директен избор на хардверски аудио драјвери.</p>
+                <p className="text-[11px] text-slate-400">Како да ја користите апликацијата офлајн на вашиот PC за целосна конверзија на Korg Pa сетови.</p>
               </div>
             </div>
 
             <div className="space-y-3 leading-relaxed text-slate-200">
               <div className="bg-[#0c0f22] border border-[#262e57] rounded-xl p-3.5 space-y-2">
-                <strong className="text-[#22d3ee] block text-sm">1. Аудио плеер за стилови и семплови</strong>
+                <strong className="text-[#22d3ee] block text-sm">1. Комплетен пренос на стилови и звуци 100%</strong>
                 <p className="text-slate-300 text-[11px]">
-                  Кликнете ▶ на било кој ритам или семпл за директно слушање преку системскиот аудио излез без потреба од дополнителни драјвери.
+                  Секој пренесен стил автоматски ги повлекува сите User/DK PCG звуци, .KMP/.KSF/.PCM семплови, Keyboard Set-ови, PADs, глобални подесувања и ефекти од изворниот сет.
                 </p>
               </div>
 

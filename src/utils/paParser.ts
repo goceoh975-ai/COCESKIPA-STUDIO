@@ -18,6 +18,8 @@ export interface StyleBundleSummary {
   kbsNames: string[];
   pcgNames: string[];
   sampleNames: string[];
+  padNames?: string[];
+  fxNames?: string[];
   samplesBytes: number;
   settingsText: string;
 }
@@ -33,6 +35,7 @@ export interface StyleFileEntry {
   buffer: ArrayBuffer;
   fileRef?: Blob;
   isBankSubStyle?: boolean;
+  styleIndex?: number;
   bankFileRef?: Blob;
   bankBuffer?: ArrayBuffer;
   bankFileSize?: number;
@@ -454,12 +457,77 @@ function tryExtractBankSubStyles(
   }
 
   if (entries.length >= 2) {
+    // Check if Strategy 2 landed in TOC (< 32KB); if so, locate the actual style data blocks further in the bank
+    const allInToc = entries.every(e => e.offset < 32768);
+    let dataRanges: { start: number; end: number }[] | null = null;
+
+    if (allInToc && buffer.byteLength > 32768) {
+      const tocEnd = Math.min(buffer.byteLength, entries[entries.length - 1].offset + 64);
+      const view = new DataView(buffer);
+
+      // 1) Look for ascending uint32 pointers adjacent to each TOC string entry (BE or LE)
+      for (const littleEndian of [false, true]) {
+        const ptrs: number[] = [];
+        let lastPtr = tocEnd - 1;
+        for (const e of entries) {
+          let foundPtr = -1;
+          const scanMin = Math.max(0, e.offset - 16);
+          const scanMax = Math.min(buffer.byteLength - 4, e.offset + 52);
+          for (let p = scanMin; p <= scanMax; p += 2) {
+            const val = view.getUint32(p, littleEndian);
+            if (val > lastPtr && val < buffer.byteLength - 64) {
+              foundPtr = val;
+              lastPtr = val;
+              break;
+            }
+          }
+          if (foundPtr === -1) break;
+          ptrs.push(foundPtr);
+        }
+        if (ptrs.length === entries.length) {
+          dataRanges = ptrs.map((start, idx) => ({
+            start,
+            end: idx + 1 < ptrs.length ? ptrs[idx + 1] : buffer.byteLength,
+          }));
+          break;
+        }
+      }
+
+      // 2) Otherwise locate KORG / STYL / KBEG / MTrk block boundaries in the bank body
+      if (!dataRanges) {
+        const bodyBlocks: number[] = [];
+        for (let b = tocEnd; b < buffer.byteLength - 16; b++) {
+          const b0 = bytes[b];
+          if (b0 !== 0x4b && b0 !== 0x53 && b0 !== 0x4d) continue;
+          const tag = String.fromCharCode(b0, bytes[b + 1], bytes[b + 2], bytes[b + 3]);
+          if (tag === 'KBEG' || tag === 'STYL' || tag === 'KORG' || tag === 'MThd') {
+            if (bodyBlocks.length === 0 || b - bodyBlocks[bodyBlocks.length - 1] >= 512) {
+              bodyBlocks.push(b);
+            }
+          }
+        }
+        if (bodyBlocks.length >= entries.length) {
+          dataRanges = entries.map((_, idx) => ({
+            start: bodyBlocks[idx],
+            end: idx + 1 < bodyBlocks.length ? bodyBlocks[idx + 1] : buffer.byteLength,
+          }));
+        }
+      }
+    }
+
     return entries.slice(0, 64).map((entry, idx) => {
-      const nextOffset = idx + 1 < entries.length ? entries[idx + 1].offset : buffer.byteLength;
-      const sliceLen = Math.max(256, nextOffset - entry.offset);
-      const subBuf = buffer.slice(entry.offset, Math.min(buffer.byteLength, entry.offset + sliceLen));
+      const range = dataRanges?.[idx];
+      const start = range ? range.start : entry.offset;
+      const end = range
+        ? range.end
+        : idx + 1 < entries.length
+          ? entries[idx + 1].offset
+          : buffer.byteLength;
+      const sliceLen = Math.max(256, end - start);
+      const subBuf = buffer.slice(start, Math.min(buffer.byteLength, start + sliceLen));
       const parsed = parseSingleStyleBuffer(fileName, fullPath, bankName, subBuf, entry.name);
       parsed.isBankSubStyle = true;
+      parsed.styleIndex = idx;
       return parsed;
     });
   }
@@ -794,11 +862,12 @@ export function parseSetFiles(
       const isPcm =
         upperPath.endsWith('.KMP') ||
         upperPath.endsWith('.KSF') ||
+        upperPath.endsWith('.KSC') ||
         upperPath.endsWith('.PCM') ||
         slashUpperPath.includes('/PCM/') ||
         slashUpperPath.includes('/MULTISMP/') ||
         slashUpperPath.includes('/USERPCM/');
-      const isPcg = !isPcm && (upperPath.endsWith('.PCG') || upperPath.endsWith('.SND') || upperPath.endsWith('.KSC') || slashUpperPath.includes('/SOUND/'));
+      const isPcg = !isPcm && (upperPath.endsWith('.PCG') || upperPath.endsWith('.SND') || slashUpperPath.includes('/SOUND/'));
       if (isPcm) pcmTotalBytes += actualSize;
       sounds.push({
         id: Math.random().toString(36).substring(2, 10),
@@ -810,7 +879,7 @@ export function parseSetFiles(
         buffer,
         fileRef,
         type: isPcg ? 'PCG Sound Bank' : 'PCM Sample / Multisample',
-        extractedNames: (isPcg || upperPath.endsWith('.KMP')) ? parsePcgSoundNames(buffer) : [],
+        extractedNames: (isPcg || upperPath.endsWith('.KMP') || upperPath.endsWith('.KSC')) ? parsePcgSoundNames(buffer) : [],
       });
     } else if (upperPath.endsWith('.PAD') || slashUpperPath.includes('/PAD/')) {
       pads.push({
@@ -989,11 +1058,12 @@ export interface ResolvedStyleBundle {
   pcg: SoundFileEntry[];
   samples: SoundFileEntry[];
   pads: PadFileEntry[];
+  extraFiles: ExtraFileEntry[];
   samplesBytes: number;
   settingsText: string;
 }
 
-// Resolve all Keyboard Sets, PCG Sound Banks, Samples (.KMP/.KSF/.PCM), Pads, and Settings belonging to a Style
+// Resolve all Keyboard Sets, PCG Sound Banks, Samples (.KMP/.KSF/.PCM/.KSC), Pads, and Settings/Effects belonging to a Style
 export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetData | null): ResolvedStyleBundle {
   const tracksActive = style.tracks.filter(t => t.soundNum !== null);
   const settingsParts: string[] = [];
@@ -1001,10 +1071,10 @@ export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetDa
   if (style.timeSignature) settingsParts.push(style.timeSignature);
   if (style.variationsCount > 0) settingsParts.push(`${style.variationsCount} Var`);
   if (tracksActive.length > 0) settingsParts.push(`${tracksActive.length} Tracks`);
-  const settingsText = settingsParts.join(' · ') || 'Binary Style + STS';
+  const baseSettingsText = settingsParts.join(' · ') || 'Binary Style + STS';
 
   if (!sourceSet) {
-    return { kbs: [], pcg: [], samples: [], pads: [], samplesBytes: 0, settingsText };
+    return { kbs: [], pcg: [], samples: [], pads: [], extraFiles: [], samplesBytes: 0, settingsText: baseSettingsText };
   }
 
   const normalizeToken = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -1042,22 +1112,32 @@ export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetDa
   }
   const uniqueKbs = Array.from(new Map(kbsMatches.map(k => [k.id, k])).values());
 
-  // 2. Linked PCG Sound Banks (User Sound / DrumKit / referenced PCG — never truncated)
+  // 2. Linked PCG Sound Banks (ALL User Sound & User DrumKit PCG banks referenced by tracks/STS — never dropped)
   const allPcg = sourceSet.sounds.filter(s => s.type === 'PCG Sound Bank');
   const usesUserTrack = tracksActive.some(t => (t.bankMsb ?? 0) >= 64 || (t.bankLsb ?? 0) >= 64 || t.channel === 10 || t.channel === 11);
-  let pcgMatches = allPcg.filter(s =>
+  const hasAnyStyleRefs =
+    usesUserTrack ||
+    tracksActive.length > 0 ||
+    style.referencedStrings.length > 0 ||
+    style.styleBankCode === 'KORG';
+
+  const pcgMatches = allPcg.filter(s =>
     matchesTokens(s.fileName) ||
     matchesTokens(s.name) ||
     s.extractedNames.some(n => matchesTokens(n))
   );
-  if (pcgMatches.length === 0 && (usesUserTrack || tracksActive.length > 0 || style.referencedStrings.length > 0) && allPcg.length > 0) {
-    // Include ALL User DrumKit / User Sound PCG banks so User sounds & kits used by the style work 100% on the keyboard
-    const userPcg = allPcg.filter(s => /USER|DK|DRUM|PERC|BASS|LEAD|SOUND/i.test(s.fileName));
-    pcgMatches = userPcg.length > 0 ? userPcg : allPcg;
+  if (allPcg.length > 0 && (pcgMatches.length === 0 || hasAnyStyleRefs)) {
+    // Always include ALL User DrumKit (USERDK*.PCG) & User Sound (USER*.PCG) PCG banks alongside direct matches,
+    // because Korg binary Program Change / Bank Select / STS 1-4 pointers index directly into them.
+    const userAndDkPcg = allPcg.filter(s =>
+      /USER|DK|DRUM|PERC|BASS|LEAD|GUIT|SAX|ACC|BRASS|SYNTH|STR|SOUND|FAV/i.test(s.fileName) ||
+      /^SOUND\//i.test(s.relativePath || '')
+    );
+    (userAndDkPcg.length > 0 ? userAndDkPcg : allPcg).forEach(p => pcgMatches.push(p));
   }
   const uniquePcg = Array.from(new Map(pcgMatches.map(p => [p.id, p])).values());
 
-  // 3. Linked Samples (.KMP / .KSF / .PCM) — trace from style tokens + linked PCG patch names -> KMP -> KSF/PCM
+  // 3. Linked Samples (.KMP / .KSF / .KSC / .PCM) — trace from style + PCG + shared sample containers
   const allSamples = sourceSet.sounds.filter(s => s.type !== 'PCG Sound Bank');
   const pcgTokens = new Set<string>(styleTokens);
   uniquePcg.forEach(pcg => pcg.extractedNames.forEach(n => {
@@ -1080,7 +1160,7 @@ export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetDa
     s.extractedNames.some(n => matchesAnySampleToken(n))
   );
 
-  // If matched KMP references KSF/PCM files inside its extractedNames, pull those KSF/PCM files too
+  // If matched KMP/KSC references KSF/PCM files inside extractedNames, pull those files too
   const kmpRefTokens = new Set<string>();
   sampleMatches.forEach(s => s.extractedNames.forEach(n => {
     const t = normalizeToken(n);
@@ -1098,46 +1178,69 @@ export function resolveStyleBundle(style: StyleFileEntry, sourceSet: ParsedSetDa
     });
   }
 
-  // In Korg Pa sets, PCM/*.PCM + PCM/*.KSF + MULTISMP/*.KMP containers hold shared DrumKit & User Sound samples
-  // referenced by binary index tables inside USER*.PCG. Include all shared sample containers when the style uses User/PCG sounds.
+  // In Korg Pa sets, PCM/*.PCM + PCM/*.KSF + MULTISMP/*.KMP + *.KSC containers hold shared DrumKit & User Sound samples
+  // referenced by binary index tables inside USER*.PCG / USERDK*.PCG. Include all shared sample containers.
   const hasUserSoundLink =
-    usesUserTrack ||
-    uniquePcg.length > 0 ||
-    style.referencedStrings.length > 0 ||
-    (style.styleBankCode === 'KORG' && allSamples.length > 0);
+    hasAnyStyleRefs ||
+    uniquePcg.length > 0;
   const hasSharedSampleContainers = allSamples.some(s =>
     /^(RAM|USER|PCM|DK|DRUM|S\d+)/i.test(s.fileName) ||
-    /\.(PCM|KMP|KSF)$/i.test(s.fileName)
+    /\.(PCM|KMP|KSF|KSC)$/i.test(s.fileName)
   );
   if ((sampleMatches.length === 0 || hasSharedSampleContainers) && allSamples.length > 0 && hasUserSoundLink) {
     const sharedSamples = allSamples.filter(s =>
-      /^(PCM|MULTISMP|USERPCM|RAM)\//i.test(s.relativePath || '') ||
-      /\.(PCM|KMP|KSF)$/i.test(s.fileName)
+      /^(PCM|MULTISMP|USERPCM|RAM|SOUND)\//i.test(s.relativePath || '') ||
+      /\.(PCM|KMP|KSF|KSC)$/i.test(s.fileName)
     );
     if (sampleMatches.length === 0) {
       sampleMatches = sharedSamples.length > 0 ? sharedSamples : allSamples;
     } else {
-      sharedSamples.forEach(s => sampleMatches.push(s));
+      (sharedSamples.length > 0 ? sharedSamples : allSamples).forEach(s => sampleMatches.push(s));
     }
   }
 
   const uniqueSamples = Array.from(new Map(sampleMatches.map(s => [s.id, s])).values());
   const samplesBytes = uniqueSamples.reduce((acc, s) => acc + s.fileSize, 0);
 
-  // 4. Linked PAD files
-  const matchedPads = (sourceSet.pads || []).filter(pad =>
+  // 4. Linked PAD files (include matched pads + shared USER/FAVORITE/bank .PAD containers)
+  const allPads = sourceSet.pads || [];
+  const matchedPadsList = allPads.filter(pad =>
     matchesTokens(pad.name) ||
     matchesTokens(pad.fileName) ||
     normalizeToken(pad.fileName).includes(normalizeToken(style.bankName))
   );
+  if (allPads.length > 0 && hasAnyStyleRefs) {
+    allPads.forEach(pad => {
+      if (/USER|FAV|DIRECT|HIT|PERC|PAD/i.test(pad.fileName) || /^PAD\//i.test(pad.relativePath || '')) {
+        matchedPadsList.push(pad);
+      }
+    });
+  }
+  const uniquePads = Array.from(new Map(matchedPadsList.map(p => [p.id, p])).values());
+
+  // 5. Linked Settings, Global FX, Master EQ, MaxxAudio, Guitar/Voice/Matrix Presets & SongBook links
+  const fxSettingsRe = /^(GLOBAL|SETTINGS|MAXXAUDIOPRESET|GUITARPRESET|VOICEPRESET|MATRIXPRESET|CHORDSEQUENCE|MIDIPRESET|SETINFO|PRESET)\//i;
+  const matchedExtraList = (sourceSet.extraFiles || []).filter(ef => {
+    const rel = ef.relativePath || ef.fileName;
+    if (fxSettingsRe.test(rel)) return true;
+    if (/\.(GBL|MXX|GTR|VPR|MPR|CHQ|MIP|FX)$/i.test(ef.fileName)) return true;
+    if (/^SONGBOOK\//i.test(rel) && (matchesTokens(ef.fileName) || matchesTokens(rel))) return true;
+    return false;
+  });
+  const uniqueExtra = Array.from(new Map(matchedExtraList.map(e => [e.id, e])).values());
+
+  const finalSettingsText = uniqueExtra.length > 0
+    ? `${baseSettingsText} · ${uniqueExtra.length} FX/Global`
+    : baseSettingsText;
 
   return {
     kbs: uniqueKbs,
     pcg: uniquePcg,
     samples: uniqueSamples,
-    pads: matchedPads,
+    pads: uniquePads,
+    extraFiles: uniqueExtra,
     samplesBytes,
-    settingsText,
+    settingsText: finalSettingsText,
   };
 }
 

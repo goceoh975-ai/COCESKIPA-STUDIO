@@ -30,13 +30,28 @@ export function inspectPcmSample(buffer: ArrayBuffer, actualFileSize?: number): 
     bitDepth = view.getUint16(34, true) || 16;
     dataOffset = 44;
   } else {
-    // Scan for KSF "SMP1" / "DATA" chunks
-    const scanLen = Math.min(bytes.length - 16, 512);
+    // Scan for KSF "SMP1" / "SMD1" / "DATA" chunks
+    const scanLen = Math.min(bytes.length - 20, 1024);
     for (let i = 0; i < scanLen; i++) {
       const tag = String.fromCharCode(bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]);
-      if (tag === 'SMP1' && i + 24 < bytes.length) {
-        const sr = view.getUint32(i + 12, false);
-        if (sr >= 8000 && sr <= 96000) sampleRate = sr;
+      if (tag === 'SMP1' && i + 32 < bytes.length) {
+        for (const srOff of [24, 28, 32]) {
+          if (i + srOff + 4 <= bytes.length) {
+            const srBE = view.getUint32(i + srOff, false);
+            const srLE = view.getUint32(i + srOff, true);
+            if (srBE >= 8000 && srBE <= 96000) { sampleRate = srBE; break; }
+            if (srLE >= 8000 && srLE <= 96000) { sampleRate = srLE; break; }
+          }
+        }
+      }
+      if (tag === 'SMD1' && i + 20 < bytes.length) {
+        const srBE = view.getUint32(i + 8, false);
+        const srLE = view.getUint32(i + 8, true);
+        if (srBE >= 8000 && srBE <= 96000) sampleRate = srBE;
+        else if (srLE >= 8000 && srLE <= 96000) sampleRate = srLE;
+        channels = bytes[i + 14] === 2 ? 2 : 1;
+        dataOffset = i + 20;
+        break;
       }
       if (tag === 'DATA' && i + 12 < bytes.length) {
         dataOffset = i + 8;

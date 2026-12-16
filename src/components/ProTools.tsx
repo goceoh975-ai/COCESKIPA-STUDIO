@@ -1,11 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  Sliders, Drum, Music, HardDrive, Play, Square, Download, Check,
-  Volume2, ArrowRight, Copy, Search, RefreshCw, Disc, Sparkles, Save
+  Sliders, Drum, Music, HardDrive, Download,
+  ArrowRight, Copy, Search, RefreshCw, Sparkles, Save
 } from 'lucide-react';
 import { ParsedSetData, StyleFileEntry, SoundFileEntry } from '../utils/paParser';
 import { inspectPcmSample, exportBufferAsWav } from '../utils/wavExport';
-import { audioEngine, DrumKitId } from '../utils/audioEngine';
 import { KORG_MODELS } from '../utils/korgData';
 
 interface NotifyFn {
@@ -374,13 +373,6 @@ export const GaDkTunerView: React.FC<DkTunerProps> = ({ sourceSet, targetModel, 
         {keys.map((k, idx) => (
           <div key={k.midi} className="bg-[#12162e]/85 border border-[#262e57] rounded-xl p-3 flex items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                onClick={() => audioEngine.previewDrumKey(k.midi, k.sourceChoice === 'old' ? 'balkan_tapan' : 'standard')}
-                className="w-8 h-8 rounded-lg bg-[#0c0f22] hover:bg-[#6d4aff] text-[#8b7cff] hover:text-white border border-[#262e57] flex items-center justify-center shrink-0 transition-colors"
-                title="Преслушај дирка"
-              >
-                <Volume2 className="w-4 h-4" />
-              </button>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#0c0f22] text-slate-300">{k.note} · #{k.midi}</span>
@@ -564,21 +556,6 @@ export const GaSampleManagerView: React.FC<SampleManagerProps> = ({
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <span className="text-[10px] font-mono text-slate-500 truncate max-w-[130px]">{item.fullPath}</span>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {isPcmFile && (
-                      <button
-                        onClick={async () => {
-                          const res = await audioEngine.previewSingleSample(item);
-                          if (res.ok) {
-                            notify('info', `Свири семпл "${item.fileName}" (${res.sampleRate} Hz, ${res.durationSec.toFixed(2)}s).`);
-                          } else {
-                            notify('error', `Нема читлив PCM аудио бран во "${item.fileName}".`);
-                          }
-                        }}
-                        className="px-2.5 py-1 bg-[#22d3ee]/15 hover:bg-[#0ea5e9] text-[#22d3ee] hover:text-white border border-[#22d3ee]/40 rounded-lg font-bold text-[11px] flex items-center gap-1 transition-colors"
-                      >
-                        <Play className="w-3 h-3" /> Слушни
-                      </button>
-                    )}
                     <button
                       onClick={async () => {
                         const exportBuf = (item.fileRef && item.buffer.byteLength < item.fileSize)
@@ -885,244 +862,6 @@ export const GaEventEditorView: React.FC<EventEditorProps> = ({
           </div>
         </div>
       )}
-    </div>
-  );
-};
-
-/* ==================== 5. GA DRUMLAB ==================== */
-interface DrumLabProps {
-  sourceSet: ParsedSetData | null;
-  targetModel: string;
-  onApplyKitToTarget: (style: StyleFileEntry, kitLabel: string) => void;
-  notify: NotifyFn;
-}
-
-const DRUMLAB_KITS: { id: DrumKitId; label: string; desc: string; progNum: number }[] = [
-  { id: 'balkan_tapan', label: 'Balkan Tapan & Def Pro', desc: 'Длабок македонски тапан + ѕвонлив деф', progNum: 121 },
-  { id: 'oriental_darbuka', label: 'Turkish Oriental Darbuka', desc: 'Брза турска дарбука, дум/тек и сак', progNum: 122 },
-  { id: 'standard', label: 'Standard Acoustic Studio', desc: 'Класичен акустичен бубањ за поп/рок', progNum: 1 },
-  { id: 'pop_turbo', label: 'Modern Turbo Pop Kit', desc: 'Електронски удар и модерен снер', progNum: 25 },
-  { id: 'gypsy_perc', label: 'Gypsy Cocek Percussion', desc: 'Тарабука, чинела и ромски перкусии', progNum: 124 },
-];
-
-export const GaDrumLabView: React.FC<DrumLabProps> = ({
-  sourceSet,
-  targetModel,
-  onApplyKitToTarget,
-  notify,
-}) => {
-  const [selectedStyleId, setSelectedStyleId] = useState<string>('');
-  const [selectedKit, setSelectedKit] = useState<DrumKitId>('balkan_tapan');
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [step, setStep] = useState(0);
-  const [liveTempo, setLiveTempo] = useState(132);
-  const [chord, setChord] = useState('Am');
-  const [mutes, setMutes] = useState<{ [k: string]: boolean }>({ drums: false, perc: false, bass: false, acc1: false });
-
-  const activeStyle = useMemo(
-    () => sourceSet?.styles.find(s => s.id === selectedStyleId) || sourceSet?.styles[0] || null,
-    [sourceSet, selectedStyleId]
-  );
-
-  useEffect(() => {
-    audioEngine.setOnStep(s => setStep(s));
-    return () => {
-      audioEngine.stopStyle();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (activeStyle?.tempo) {
-      setLiveTempo(activeStyle.tempo);
-      audioEngine.setTempo(activeStyle.tempo);
-    }
-  }, [activeStyle?.id]);
-
-  const togglePlay = () => {
-    if (isPlaying) {
-      audioEngine.stopStyle();
-      setIsPlaying(false);
-    } else {
-      audioEngine.setDrumKit(selectedKit);
-      audioEngine.setCurrentChord(chord);
-      audioEngine.startStyle({
-        name: activeStyle?.name || 'Balkan Audition',
-        tempo: liveTempo,
-      });
-      setIsPlaying(true);
-    }
-  };
-
-  const handleSelectKit = (kitId: DrumKitId) => {
-    setSelectedKit(kitId);
-    audioEngine.setDrumKit(kitId);
-  };
-
-  const toggleMute = (track: string) => {
-    const next = !mutes[track];
-    setMutes(prev => ({ ...prev, [track]: next }));
-    audioEngine.setTrackMute(track, next);
-  };
-
-  const chosenKitObj = DRUMLAB_KITS.find(k => k.id === selectedKit) || DRUMLAB_KITS[0];
-
-  return (
-    <div className="flex-1 p-5 flex flex-col gap-4 overflow-y-auto">
-      <div className="bg-[#12162e]/85 backdrop-blur-sm border border-[#262e57] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#6d4aff]/20 border border-[#6d4aff]/40 flex items-center justify-center text-[#8b7cff]">
-            <Disc className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-sm font-black text-white uppercase tracking-wider">GA DrumLab — Проба на ритми со друг Drum Kit во живо</h2>
-            <p className="text-xs text-slate-400">Пуштете ритам од вашиот сет, менувајте Drum Kit во живо и префрлете го со новиот кит во целниот сет.</p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={togglePlay}
-            className={`px-5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 shadow ${
-              isPlaying ? 'bg-rose-600 hover:bg-rose-500 text-white' : 'bg-[#0ea5e9] hover:bg-[#0284c7] text-white'
-            }`}
-          >
-            {isPlaying ? <><Square className="w-3.5 h-3.5" /> Стоп</> : <><Play className="w-3.5 h-3.5" /> Пушти во живо</>}
-          </button>
-          <button
-            disabled={!activeStyle}
-            onClick={() => {
-              if (!activeStyle) return;
-              onApplyKitToTarget(activeStyle, chosenKitObj.label);
-              notify('success', `GA DrumLab: Стилот "${activeStyle.name}" со "${chosenKitObj.label}" е префрлен во Korg ${targetModel}.`);
-            }}
-            className="px-4 py-2 bg-gradient-to-r from-[#6d4aff] to-[#0ea5e9] hover:opacity-90 disabled:opacity-40 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-lg shadow-[#6d4aff]/25"
-          >
-            <ArrowRight className="w-3.5 h-3.5" /> Зачувај во целниот сет
-          </button>
-        </div>
-      </div>
-
-      {/* TRANSPORT & STEP INDICATOR */}
-      <div className="bg-[#12162e]/85 border border-[#262e57] rounded-2xl p-4 flex flex-col gap-4 text-xs">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
-          <div>
-            <label className="text-[10px] font-mono text-slate-400 uppercase block mb-1">РИТАМ ОД СЕТОТ</label>
-            <select
-              value={activeStyle?.id || ''}
-              onChange={e => setSelectedStyleId(e.target.value)}
-              className="w-full bg-[#0c0f22] border border-[#262e57] rounded-lg px-3 py-2 text-white font-bold"
-            >
-              {sourceSet && sourceSet.styles.length > 0 ? (
-                sourceSet.styles.map(st => (
-                  <option key={st.id} value={st.id}>[{st.bankName}] {st.name}</option>
-                ))
-              ) : (
-                <option value="">Balkan 7/8 Test Audition (Вчитајте сет за ваши ритми)</option>
-              )}
-            </select>
-          </div>
-
-          <div>
-            <div className="flex justify-between font-mono text-[11px] mb-1">
-              <span className="text-slate-400">ТЕМПО ВО ЖИВО</span>
-              <span className="text-[#8b7cff] font-bold">{liveTempo} BPM</span>
-            </div>
-            <input
-              type="range"
-              min={60}
-              max={210}
-              value={liveTempo}
-              onChange={e => {
-                const v = Number(e.target.value);
-                setLiveTempo(v);
-                audioEngine.setTempo(v);
-              }}
-              className="w-full accent-[#6d4aff]"
-            />
-          </div>
-
-          <div>
-            <label className="text-[10px] font-mono text-slate-400 uppercase block mb-1">АКОРД ЗА ПРОБА</label>
-            <div className="flex items-center gap-1">
-              {['C', 'Cm', 'D', 'Dm', 'Em', 'G', 'Am'].map(c => (
-                <button
-                  key={c}
-                  onClick={() => { setChord(c); audioEngine.setCurrentChord(c); }}
-                  className={`flex-1 py-1.5 rounded font-mono font-bold ${chord === c ? 'bg-[#6d4aff] text-white' : 'bg-[#0c0f22] border border-[#262e57] text-slate-400'}`}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* 16-STEP BEAT BAR + TRACK MUTES */}
-        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#262e57] pt-3">
-          <div className="flex items-center gap-1.5">
-            {Array.from({ length: 16 }).map((_, idx) => (
-              <div
-                key={idx}
-                className={`w-4 h-4 rounded-sm font-mono text-[8px] flex items-center justify-center ${
-                  isPlaying && step === idx
-                    ? 'bg-[#6d4aff] text-white scale-110'
-                    : idx % 4 === 0
-                      ? 'bg-[#262e57] text-slate-300'
-                      : 'bg-[#0c0f22] text-slate-600'
-                }`}
-              >
-                {idx + 1}
-              </div>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {[
-              { id: 'drums', label: 'Drums' },
-              { id: 'perc', label: 'Perc' },
-              { id: 'bass', label: 'Bass' },
-              { id: 'acc1', label: 'Accomp' },
-            ].map(tr => (
-              <button
-                key={tr.id}
-                onClick={() => toggleMute(tr.id)}
-                className={`px-3 py-1 rounded-lg font-mono font-bold text-[11px] border ${
-                  mutes[tr.id]
-                    ? 'bg-rose-950/50 border-rose-500/40 text-rose-400 line-through'
-                    : 'bg-[#22d3ee]/15 border-[#22d3ee]/40 text-[#22d3ee]'
-                }`}
-              >
-                {tr.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* DRUM KITS SELECTOR */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-        {DRUMLAB_KITS.map(kit => {
-          const active = selectedKit === kit.id;
-          return (
-            <button
-              key={kit.id}
-              onClick={() => handleSelectKit(kit.id)}
-              className={`p-4 rounded-2xl border text-left flex flex-col gap-1.5 transition-all ${
-                active
-                  ? 'bg-[#6d4aff]/20 border-[#6d4aff] ring-1 ring-[#6d4aff]'
-                  : 'bg-[#12162e]/85 border-[#262e57] hover:border-[#3b4784]'
-              }`}
-            >
-              <div className="flex items-center justify-between w-full">
-                <span className="text-[10px] font-mono text-[#8b7cff] font-bold">Prog #{kit.progNum}</span>
-                {active && <Check className="w-4 h-4 text-[#22d3ee]" />}
-              </div>
-              <span className="font-bold text-xs text-white">{kit.label}</span>
-              <span className="text-[11px] text-slate-400">{kit.desc}</span>
-            </button>
-          );
-        })}
-      </div>
     </div>
   );
 };
