@@ -1,5 +1,5 @@
 {
-  "name": "coceski-ga-studio",
+  "name": "coceski-pa-studio",
   "private": true,
   "version": "3.0.0",
   "description": "Professional Korg Pa SET Converter & Manager",
@@ -16,8 +16,8 @@
     "lint": "tsc --noEmit"
   },
   "build": {
-    "appId": "com.coceski.gastudiov3",
-    "productName": "COCESKI GA STUDIO",
+    "appId": "com.coceski.pastudiov3",
+    "productName": "COCESKI PA STUDIO",
     "publish": [],
     "directories": {
       "output": "dist-electron"
