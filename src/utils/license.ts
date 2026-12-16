@@ -1,5 +1,5 @@
 /**
- * Offline License & 10-Minute Demo Manager for COCESKI GA STUDIO v3
+ * Offline License & 10-Minute Demo Manager for COCESKI PA STUDIO v3
  */
 
 export const DEMO_DURATION_MS = 10 * 60 * 1000; // 10 minutes

@@ -302,7 +302,7 @@ export const GaDkTunerView: React.FC<DkTunerProps> = ({ sourceSet, targetModel, 
 
   const handleExportMergedKit = () => {
     const lines = [
-      'COCESKI STUDIO v3 — GA DK TUNER MERGED DRUMKIT MAP',
+      'COCESKI PA STUDIO v3 — GA DK TUNER MERGED DRUMKIT MAP',
       `Old Kit: ${oldKitName}`,
       `New Kit: ${newKitName}`,
       `Target Model: Korg ${targetModel}`,

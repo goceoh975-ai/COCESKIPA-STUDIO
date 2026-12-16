@@ -24,7 +24,7 @@ class RootErrorBoundary extends React.Component<{children: React.ReactNode}, Err
       return (
         <div className="min-h-screen bg-[#070812] text-slate-100 flex items-center justify-center p-6">
           <div className="max-w-lg w-full bg-[#12162e]/95 border border-[#28305a] rounded-2xl p-6 space-y-4 shadow-2xl">
-            <h1 className="text-lg font-bold bg-gradient-to-r from-[#8b7cff] to-[#22d3ee] bg-clip-text text-transparent">COCESKI GA STUDIO v3</h1>
+            <h1 className="text-lg font-bold bg-gradient-to-r from-[#8b7cff] to-[#22d3ee] bg-clip-text text-transparent">COCESKI PA STUDIO v3</h1>
             <p className="text-sm text-slate-300">
               Се појави грешка при стартување на апликацијата: {this.state.message}
             </p>

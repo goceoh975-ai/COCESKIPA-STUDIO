@@ -19,7 +19,7 @@ function createWindow() {
     show: true,
     autoHideMenuBar: true,
     backgroundColor: '#111214',
-    title: 'COCESKI GA STUDIO v3',
+    title: 'COCESKI PA STUDIO v3',
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -48,7 +48,7 @@ function createWindow() {
         <html>
           <body style="margin:0;background:#111214;color:#f4f4f5;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;">
             <div style="max-width:520px;padding:28px;border:1px solid #343840;border-radius:16px;background:#1c1e22;">
-              <h2 style="margin:0 0 10px;color:#eab308;">COCESKI GA STUDIO v3</h2>
+              <h2 style="margin:0 0 10px;color:#eab308;">COCESKI PA STUDIO v3</h2>
               <p style="margin:0 0 8px;">Failed to load application bundle (${errorCode}: ${errorDescription}).</p>
               <p style="margin:0;font-size:12px;color:#a1a1aa;">Expected: ${distIndexPath}</p>
             </div>

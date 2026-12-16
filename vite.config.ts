@@ -17,8 +17,8 @@ export default defineConfig(() => {
         includeAssets: ['favicon.ico', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'COCESKI PA SET CONVERTER - GA Studio v3',
-          short_name: 'GA Studio',
+          name: 'COCESKI PA STUDIO v3',
+          short_name: 'COCESKI PA STUDIO',
           description: 'Professional Korg Pa SET Converter & Manager with offline PC audio driver support.',
           theme_color: '#18191c',
           background_color: '#18191c',

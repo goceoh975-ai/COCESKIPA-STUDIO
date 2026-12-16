@@ -1670,10 +1670,10 @@ export default function App() {
     try {
       const zip = new JSZip();
 
-      const electronJsContent = `const { app, BrowserWindow } = require('electron');\nconst path = require('path');\n\nfunction createWindow() {\n  const mainWindow = new BrowserWindow({\n    width: 1440,\n    height: 900,\n    webPreferences: { nodeIntegration: false, contextIsolation: true },\n    autoHideMenuBar: true,\n    title: 'GA Studio v3 - COCESKI'\n  });\n  mainWindow.loadURL('http://localhost:3000');\n}\n\napp.whenReady().then(createWindow);\napp.on('window-all-closed', () => { if (process.platform !== 'win32') app.quit(); });`;
+      const electronJsContent = `const { app, BrowserWindow } = require('electron');\nconst path = require('path');\n\nfunction createWindow() {\n  const mainWindow = new BrowserWindow({\n    width: 1440,\n    height: 900,\n    webPreferences: { nodeIntegration: false, contextIsolation: true },\n    autoHideMenuBar: true,\n    title: 'COCESKI PA STUDIO v3'\n  });\n  mainWindow.loadURL('http://localhost:3000');\n}\n\napp.whenReady().then(createWindow);\napp.on('window-all-closed', () => { if (process.platform !== 'win32') app.quit(); });`;
       zip.file('electron.js', electronJsContent);
 
-      const readmeContent = `# COCESKI PA SET CONVERTER - GA Studio v3 (PC Offline Edition)
+      const readmeContent = `# COCESKI PA STUDIO v3 (PC Offline Edition)
 
 ## Упатство за инсталација и офлајн работа на PC (Windows):
 
@@ -1689,7 +1689,7 @@ export default function App() {
       zip.file('README_PC.txt', readmeContent);
 
       const pkgJsonContent = `{
-  "name": "coceski-ga-studio-pc",
+  "name": "coceski-pa-studio-pc",
   "private": true,
   "version": "3.0.0",
   "type": "module",
@@ -1746,7 +1746,7 @@ export default function App() {
       const url = URL.createObjectURL(content);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'COCESKI_GA_STUDIO_PC_OFFLINE.zip';
+      a.download = 'COCESKI_PA_STUDIO_PC_OFFLINE.zip';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -2436,7 +2436,7 @@ export default function App() {
             {!sidebarCollapsed ? (
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-6 h-6 rounded bg-gradient-to-br from-[#6d4aff] to-[#22d3ee] shadow-sm shadow-[#0ea5e9]/30 flex items-center justify-center text-[10px] font-black text-white shrink-0">C</div>
-                <span className="text-xs font-black tracking-wider text-white truncate">COCESKI STUDIO</span>
+                <span className="text-xs font-black tracking-wider text-white truncate">COCESKI PA STUDIO</span>
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-gradient-to-r from-[#6d4aff] to-[#22d3ee] text-white font-mono font-bold shrink-0">v3</span>
               </div>
             ) : (
@@ -5390,7 +5390,7 @@ export default function App() {
               <div>
                 <h2 className="text-base font-black text-white">
                   {activatedLicense
-                    ? 'COCESKI GA STUDIO — PRO Лиценца'
+                    ? 'COCESKI PA STUDIO — PRO Лиценца'
                     : isDemoExpired
                     ? 'DEMO времето истече'
                     : 'Активација со License Code'}
@@ -5530,7 +5530,7 @@ export default function App() {
               <div className="bg-[#0c0f22] border border-[#262e57] rounded-xl p-3.5 space-y-2">
                 <strong className="text-[#8b7cff] block text-sm">2. Инсталација како PWA (Офлајн во Chrome / Edge)</strong>
                 <p className="text-slate-300 text-[11px]">
-                  Кликнете на копчето за инсталација во адресната лента на прелистувачот (или во менито на Chrome ➔ <em>Install GA Studio v3</em>) за да ја инсталирате апликацијата како самостојна десктоп апликација која работи целосно офлајн без потреба од интернет.
+                  Кликнете на копчето за инсталација во адресната лента на прелистувачот (или во менито на Chrome ➔ <em>Install COCESKI PA STUDIO v3</em>) за да ја инсталирате апликацијата како самостојна десктоп апликација која работи целосно офлајн без потреба од интернет.
                 </p>
               </div>
 
